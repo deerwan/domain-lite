@@ -107,29 +107,6 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	}})
 }
 
-// Register 注册新用户。
-func (h *AuthHandler) Register(c *gin.Context) {
-	var req loginReq
-	if err := c.ShouldBindJSON(&req); err != nil || req.Username == "" || req.Password == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "invalid params"})
-		return
-	}
-	var cnt int64
-	h.db.Model(&model.User{}).Where("username = ?", req.Username).Count(&cnt)
-	if cnt > 0 {
-		c.JSON(http.StatusConflict, gin.H{"code": 409, "message": "username exists"})
-		return
-	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "hash failed"})
-		return
-	}
-	user := model.User{Username: req.Username, PasswordHash: string(hash), Role: "admin"}
-	h.db.Create(&user)
-	c.JSON(http.StatusOK, gin.H{"code": 0, "message": "ok"})
-}
-
 // Me 返回当前登录用户信息。
 func (h *AuthHandler) Me(c *gin.Context) {
 	uid, _ := c.Get("uid")

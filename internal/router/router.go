@@ -23,7 +23,6 @@ func New(cfg *config.Config, db *gorm.DB) *gin.Engine {
 	api := r.Group("/api")
 	authH := handler.NewAuthHandler(cfg, db)
 	api.POST("/auth/login", authH.Login)
-	api.POST("/auth/register", authH.Register)
 
 	authed := api.Group("")
 	authed.Use(middleware.JWTAuth(cfg))

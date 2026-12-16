@@ -1,13 +1,11 @@
-# 阶段1：构建前端（pure-admin-thin）
+# 阶段1：构建前端（React + Vite）
 # 用 Debian 系（glibc）而非 alpine(musl)：esbuild/rollup 等原生二进制为 glibc 链接，
 # 在 alpine 上加载会失败导致 pnpm build 退出码 1
 FROM node:22-bookworm AS web
 WORKDIR /web
-RUN npm install -g pnpm@9
-# 必须带上 .npmrc（含 shamefully-hoist=true），否则 pnpm 默认严格模式不会提升
-# vite-plugin-cdn-import 依赖的 vue-demi，导致 CI 构建报
-# "modules: vue-demi package.json file does not exist"
-COPY web/package.json web/pnpm-lock.yaml web/.npmrc ./
+RUN npm install -g pnpm@12.16.1
+# 必须带上 pnpm-workspace.yaml（允许 esbuild 的构建脚本）
+COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY web/ ./
 RUN pnpm build

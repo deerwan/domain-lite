@@ -8,6 +8,17 @@ Early releases are documented in [GitHub Releases](https://github.com/deerwan/do
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-16
+
+### Added
+
+- Docker 镜像新增 `linux/arm/v7` 架构，覆盖 32 位 ARM 设备
+
+### Changed
+
+- Dockerfile 构建阶段固定在 `BUILDPLATFORM`
+- Go 后端按 `TARGETARCH` / `TARGETVARIANT` 交叉编译，前端静态产物与架构解耦
+
 ## [2.1.0] - 2026-12-16
 
 ### Added
@@ -43,5 +54,6 @@ Early releases are documented in [GitHub Releases](https://github.com/deerwan/do
 
 - 升级 `react-router-dom` 至 7.x，修复 ReDoS、开放重定向等 4 个安全漏洞
 
-[Unreleased]: https://github.com/deerwan/domain-lite/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/deerwan/domain-lite/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/deerwan/domain-lite/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/deerwan/domain-lite/compare/v1.0.1...v2.1.0

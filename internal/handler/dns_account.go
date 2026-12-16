@@ -37,11 +37,20 @@ func (h *DnsAccountHandler) List(c *gin.Context) {
 	h.db.Where("user_id = ?", uid).Find(&accounts)
 	out := make([]gin.H, 0, len(accounts))
 	for _, a := range accounts {
+		accessKey := a.AccessKey
+		if a.AccessKeyEnc != "" {
+			var err error
+			accessKey, err = crypto.Decrypt(a.AccessKeyEnc, h.cfg.EncryptionKey)
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "读取账户凭据失败"})
+				return
+			}
+		}
 		out = append(out, gin.H{
 			"id":         a.ID,
 			"type":       a.Type,
 			"name":       a.Name,
-			"access_key": maskKey(a.AccessKey),
+			"access_key": maskKey(accessKey),
 			"created_at": a.CreatedAt,
 		})
 	}
@@ -62,18 +71,26 @@ func (h *DnsAccountHandler) Create(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "该服务商类型需要填写 AccessKey"})
 		return
 	}
-	enc, err := crypto.Encrypt(strings.TrimSpace(req.SecretKey), h.cfg.JWTSecret)
+	secretEnc, err := crypto.Encrypt(strings.TrimSpace(req.SecretKey), h.cfg.EncryptionKey)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "encrypt failed"})
 		return
 	}
+	accessKeyEnc := ""
+	if accessKey := strings.TrimSpace(req.AccessKey); accessKey != "" {
+		accessKeyEnc, err = crypto.Encrypt(accessKey, h.cfg.EncryptionKey)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "encrypt failed"})
+			return
+		}
+	}
 	acc := model.DnsAccount{
-		UserID:    uid.(uint),
-		Type:      req.Type,
-		Name:      req.Name,
-		AccessKey: strings.TrimSpace(req.AccessKey),
-		SecretEnc: enc,
-		Ext:       strings.TrimSpace(req.Ext),
+		UserID:       uid.(uint),
+		Type:         req.Type,
+		Name:         req.Name,
+		AccessKeyEnc: accessKeyEnc,
+		SecretEnc:    secretEnc,
+		Ext:          strings.TrimSpace(req.Ext),
 	}
 	h.db.Create(&acc)
 	InvalidateZoneCache(uid)

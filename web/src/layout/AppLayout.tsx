@@ -1,12 +1,16 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
+  App,
   Avatar,
   Button,
   Drawer,
   Dropdown,
+  Form,
+  Input,
   Layout,
   Menu,
+  Modal,
   Space,
   theme,
   type MenuProps
@@ -24,6 +28,8 @@ import {
   UserOutlined
 } from "@ant-design/icons";
 import { menuEntries } from "@/config/menus";
+import { updateAccount } from "@/api/auth";
+import { errorMessage } from "@/lib/http";
 import { useAuthStore } from "@/store/auth";
 import {
   useEffectiveTheme,
@@ -37,6 +43,13 @@ const GlobalSearch = lazy(() => import("@/components/GlobalSearch"));
 const { Header, Sider, Content } = Layout;
 
 const items = menuEntries as MenuProps["items"];
+
+interface AccountFormValues {
+  username: string;
+  current_password: string;
+  new_password?: string;
+  confirm_password?: string;
+}
 
 const themeText: Record<ThemeMode, string> = {
   light: "浅色",
@@ -100,6 +113,7 @@ function SidebarNav({
 }
 
 export default function AppLayout() {
+  const { message } = App.useApp();
   const navigate = useNavigate();
   const location = useLocation();
   const user = useAuthStore(state => state.user);
@@ -115,6 +129,9 @@ export default function AppLayout() {
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [accountSaving, setAccountSaving] = useState(false);
+  const [accountForm] = Form.useForm<AccountFormValues>();
 
   const isMac =
     typeof navigator !== "undefined" &&
@@ -125,6 +142,37 @@ export default function AppLayout() {
   useEffect(() => {
     if (!isMobile) setDrawerOpen(false);
   }, [isMobile]);
+
+  useEffect(() => {
+    if (accountOpen) {
+      accountForm.setFieldsValue({
+        username: user?.username || "",
+        current_password: "",
+        new_password: "",
+        confirm_password: ""
+      });
+    }
+  }, [accountOpen, accountForm, user?.username]);
+
+  const saveAccount = async (values: AccountFormValues) => {
+    setAccountSaving(true);
+    try {
+      await updateAccount({
+        username: values.username.trim(),
+        current_password: values.current_password,
+        ...(values.new_password ? { new_password: values.new_password } : {})
+      });
+      setAccountOpen(false);
+      accountForm.resetFields();
+      message.success("账户信息已更新，请重新登录");
+      logout();
+      navigate("/login", { replace: true });
+    } catch (error) {
+      message.error(`保存失败：${errorMessage(error)}`);
+    } finally {
+      setAccountSaving(false);
+    }
+  };
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
@@ -256,6 +304,11 @@ export default function AppLayout() {
                 menu={{
                   items: [
                     {
+                      key: "account",
+                      icon: <UserOutlined />,
+                      label: "账户设置"
+                    },
+                    {
                       key: "logout",
                       icon: <LogoutOutlined />,
                       label: "退出登录",
@@ -263,7 +316,9 @@ export default function AppLayout() {
                     }
                   ],
                   onClick: ({ key }) => {
-                    if (key === "logout") {
+                    if (key === "account") {
+                      setAccountOpen(true);
+                    } else if (key === "logout") {
                       logout();
                       navigate("/login", { replace: true });
                     }
@@ -336,6 +391,74 @@ export default function AppLayout() {
           />
         </Suspense>
       )}
+
+      <Modal
+        title="账户设置"
+        open={accountOpen}
+        onCancel={() => setAccountOpen(false)}
+        onOk={() => accountForm.submit()}
+        confirmLoading={accountSaving}
+        okText="保存并重新登录"
+        cancelText="取消"
+        destroyOnClose
+      >
+        <Form<AccountFormValues>
+          form={accountForm}
+          layout="vertical"
+          onFinish={saveAccount}
+          requiredMark={false}
+        >
+          <Form.Item
+            label="用户名"
+            name="username"
+            rules={[
+              { required: true, whitespace: true, message: "请输入用户名" },
+              { min: 2, max: 64, message: "用户名长度需为 2 到 64 个字符" }
+            ]}
+          >
+            <Input autoComplete="username" />
+          </Form.Item>
+          <Form.Item
+            label="当前密码"
+            name="current_password"
+            rules={[{ required: true, message: "请输入当前密码以确认身份" }]}
+          >
+            <Input.Password autoComplete="current-password" />
+          </Form.Item>
+          <Form.Item
+            label="新密码（留空表示不修改）"
+            name="new_password"
+            rules={[
+              {
+                validator(_, value?: string) {
+                  if (!value) return Promise.resolve();
+                  const size = new TextEncoder().encode(value).length;
+                  if (size >= 12 && size <= 72) return Promise.resolve();
+                  return Promise.reject(new Error("新密码长度需为 12 到 72 个字节"));
+                }
+              }
+            ]}
+          >
+            <Input.Password autoComplete="new-password" />
+          </Form.Item>
+          <Form.Item
+            label="确认新密码"
+            name="confirm_password"
+            dependencies={["new_password"]}
+            rules={[
+              ({ getFieldValue }) => ({
+                validator(_, value?: string) {
+                  const password = getFieldValue("new_password");
+                  if ((!password && !value) || password === value) return Promise.resolve();
+                  return Promise.reject(new Error("两次输入的新密码不一致"));
+                }
+              })
+            ]}
+          >
+            <Input.Password autoComplete="new-password" />
+          </Form.Item>
+        </Form>
+      </Modal>
     </>
   );
 }

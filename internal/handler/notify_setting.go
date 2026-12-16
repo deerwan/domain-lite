@@ -53,7 +53,7 @@ func (h *NotifySettingHandler) Get(c *gin.Context) {
 		out["sync_interval_min"] = s.SyncIntervalMin
 		if s.WebhookURLEnc != "" {
 			out["has_webhook"] = true
-			if url, derr := crypto.Decrypt(s.WebhookURLEnc, h.cfg.JWTSecret); derr == nil {
+			if url, derr := crypto.Decrypt(s.WebhookURLEnc, h.cfg.EncryptionKey); derr == nil {
 				out["webhook_masked"] = maskURL(url)
 			}
 		}
@@ -93,7 +93,7 @@ func (h *NotifySettingHandler) Update(c *gin.Context) {
 		"sync_interval_min": req.SyncIntervalMin,
 	}
 	if strings.TrimSpace(req.WebhookURL) != "" {
-		enc, err := crypto.Encrypt(strings.TrimSpace(req.WebhookURL), h.cfg.JWTSecret)
+		enc, err := crypto.Encrypt(strings.TrimSpace(req.WebhookURL), h.cfg.EncryptionKey)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "encrypt failed"})
 			return
@@ -122,7 +122,7 @@ func (h *NotifySettingHandler) Test(c *gin.Context) {
 	if cfg.WebhookURL == "" {
 		var s model.NotifySetting
 		if h.db.Where("user_id = ?", uid).First(&s).Error == nil && s.WebhookURLEnc != "" {
-			if url, derr := crypto.Decrypt(s.WebhookURLEnc, h.cfg.JWTSecret); derr == nil {
+			if url, derr := crypto.Decrypt(s.WebhookURLEnc, h.cfg.EncryptionKey); derr == nil {
 				cfg.WebhookURL = url
 			}
 		}

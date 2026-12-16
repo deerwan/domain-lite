@@ -8,19 +8,21 @@ type User struct {
 	Username     string `gorm:"uniqueIndex;not null"`
 	PasswordHash string `gorm:"not null"`
 	Role         string `gorm:"default:admin"`
+	TokenVersion int    `gorm:"not null;default:1"`
 	CreatedAt    time.Time
 }
 
 // DnsAccount DNS 服务商账户凭据。SecretKey 加密后存入 SecretEnc，明文不落库。
 type DnsAccount struct {
-	ID        uint   `gorm:"primaryKey"`
-	UserID    uint   `gorm:"index"`
-	Type      string `gorm:"index"` // cloudflare | aliyun | godaddy | dnspod | namecheap | spaceship
-	Name      string // 备注名
-	AccessKey string // cloudflare: email(可选) / aliyun: AccessKeyId / godaddy: API Key / namecheap: ApiUser / dnspod: 空(login_token 在 secret) / spaceship: Api Key
-	SecretEnc string // 加密存储的密钥
-	Ext       string `json:"ext"` // 服务商特定扩展参数(JSON)，如 namecheap 的 client_ip
-	CreatedAt time.Time
+	ID           uint   `gorm:"primaryKey"`
+	UserID       uint   `gorm:"index"`
+	Type         string `gorm:"index"` // cloudflare | aliyun | godaddy | dnspod | namecheap | spaceship
+	Name         string // 备注名
+	AccessKey    string // cloudflare: email(可选) / aliyun: AccessKeyId / godaddy: API Key / namecheap: ApiUser / dnspod: 空(login_token 在 secret) / spaceship: Api Key
+	AccessKeyEnc string `json:"-"` // 加密存储；AccessKey 保留用于旧库迁移
+	SecretEnc    string // 加密存储的密钥
+	Ext          string `json:"ext"` // 服务商特定扩展参数(JSON)，如 namecheap 的 client_ip
+	CreatedAt    time.Time
 }
 
 // Domain 域名集合，缓存 WHOIS 与 DNS 解析结果用于列表展示。

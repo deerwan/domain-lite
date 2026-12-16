@@ -5,13 +5,10 @@
 ## 后端
 
 ```bash
-JWT_SECRET=domain-lite-local-dev-secret \
-ADMIN_USERNAME=admin \
-ADMIN_PASSWORD=admin123 \
 go run ./cmd/server
 ```
 
-后端监听 `:8080`。
+后端监听 `:8080`。首次启动后从终端日志复制一次性初始化口令，在前端初始化页面创建管理员。开发数据与自动生成的主密钥保存在 `data/`。
 
 ## 前端
 
@@ -21,7 +18,7 @@ pnpm install
 pnpm dev
 ```
 
-前端监听 `:8848`，`/api` 会代理到 `http://localhost:8080`。打开 http://localhost:8848 ，默认开发账号：`admin` / `admin123`。
+前端监听 `:8848`，`/api` 会代理到 `http://localhost:8080`。打开 http://localhost:8848 完成管理员初始化。
 
 ## 构建与运行
 

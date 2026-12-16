@@ -13,7 +13,7 @@ import (
 )
 
 // New 构建 Gin 引擎并注册路由。
-func New(cfg *config.Config, db *gorm.DB) *gin.Engine {
+func New(cfg *config.Config, db *gorm.DB, setupToken string) *gin.Engine {
 	r := gin.Default()
 	r.Use(middleware.SecurityHeaders())
 	r.GET("/healthz", func(c *gin.Context) {
@@ -21,13 +21,16 @@ func New(cfg *config.Config, db *gorm.DB) *gin.Engine {
 	})
 
 	api := r.Group("/api")
-	authH := handler.NewAuthHandler(cfg, db)
+	authH := handler.NewAuthHandler(cfg, db, setupToken)
+	api.GET("/setup/status", authH.SetupStatus)
+	api.POST("/setup", authH.Setup)
 	api.POST("/auth/login", authH.Login)
 
 	authed := api.Group("")
-	authed.Use(middleware.JWTAuth(cfg))
+	authed.Use(middleware.JWTAuth(cfg, db))
 	{
 		authed.GET("/auth/me", authH.Me)
+		authed.PUT("/auth/account", authH.UpdateAccount)
 
 		dnsAccH := handler.NewDnsAccountHandler(cfg, db)
 		authed.GET("/dns-accounts", dnsAccH.List)

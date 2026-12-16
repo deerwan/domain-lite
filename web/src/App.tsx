@@ -6,13 +6,16 @@ import {
   Routes,
   useLocation
 } from "react-router-dom";
-import { Spin } from "antd";
+import { Alert, Button, Spin } from "antd";
 import ErrorBoundary from "@/components/ErrorBoundary";
 import RequireAuth from "@/components/RequireAuth";
 import AppLayout from "@/layout/AppLayout";
+import { getSetupStatus } from "@/api/auth";
+import { errorMessage } from "@/lib/http";
 import { useAuthStore } from "@/store/auth";
 
 const Login = lazy(() => import("@/pages/Login"));
+const Setup = lazy(() => import("@/pages/Setup"));
 const Dashboard = lazy(() => import("@/pages/Dashboard"));
 const Domains = lazy(() => import("@/pages/Domains"));
 const DnsAccounts = lazy(() => import("@/pages/DnsAccounts"));
@@ -34,21 +37,33 @@ function AppRoutes() {
   const token = useAuthStore(state => state.token);
   const fetchMe = useAuthStore(state => state.fetchMe);
   const logout = useAuthStore(state => state.logout);
-  const [ready, setReady] = useState(!token);
+  const [initialized, setInitialized] = useState<boolean | null>(null);
+  const [ready, setReady] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!token) {
-      setReady(true);
-      return;
-    }
     let active = true;
-    fetchMe()
-      .catch(() => {
-        if (active) logout();
-      })
-      .finally(() => {
+    const load = async () => {
+      try {
+        const status = await getSetupStatus();
+        if (!active) return;
+        setInitialized(status.data.initialized);
+        if (!status.data.initialized) {
+          logout();
+        } else if (token) {
+          try {
+            await fetchMe();
+          } catch {
+            logout();
+          }
+        }
+      } catch (error) {
+        if (active) setLoadError(errorMessage(error));
+      } finally {
         if (active) setReady(true);
-      });
+      }
+    };
+    void load();
     return () => {
       active = false;
     };
@@ -62,12 +77,38 @@ function AppRoutes() {
     );
   }
 
+  if (loadError || initialized === null) {
+    return (
+      <div style={{ maxWidth: 560, margin: "12vh auto", padding: 24 }}>
+        <Alert
+          type="error"
+          showIcon
+          message="无法读取初始化状态"
+          description={loadError || "请检查服务状态后重试。"}
+          action={<Button onClick={() => window.location.reload()}>重试</Button>}
+        />
+      </div>
+    );
+  }
+
   return (
     <Suspense fallback={<PageLoading />}>
       <Routes>
         <Route
+          path="/setup"
+          element={
+            initialized ? (
+              <Navigate to={token ? "/" : "/login"} replace />
+            ) : (
+              <Setup onComplete={() => setInitialized(true)} />
+            )
+          }
+        />
+        <Route
           path="/login"
-          element={token ? <Navigate to="/" replace /> : <Login />}
+          element={
+            !initialized ? <Navigate to="/setup" replace /> : token ? <Navigate to="/" replace /> : <Login />
+          }
         />
         <Route element={<RequireAuth />}>
           <Route element={<AppLayout />}>
@@ -81,7 +122,7 @@ function AppRoutes() {
             <Route path="404" element={<NotFound />} />
           </Route>
         </Route>
-        <Route path="*" element={<NotFound />} />
+        <Route path="*" element={!initialized ? <Navigate to="/setup" replace /> : <NotFound />} />
       </Routes>
     </Suspense>
   );

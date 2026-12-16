@@ -36,8 +36,7 @@ COPY --from=backend /domain-lite /usr/local/bin/domain-lite
 ENV PORT=8080 \
     DB_PATH=/data/domain-lite.db
 
-# 注意：JWT_SECRET 不在此设默认值，必须由运行时 -e JWT_SECRET=... 显式提供，
-# 缺失时程序启动会直接失败（见 internal/config/config.go）。
+# 应用首次启动会在 /data 中生成权限受限的持久化主密钥文件。
 VOLUME ["/data"]
 EXPOSE 8080
 ENTRYPOINT ["domain-lite"]

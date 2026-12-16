@@ -326,7 +326,7 @@ func (h *DomainHandler) buildNotifyConfig(uid any) *notify.Config {
 			ThresholdDays: s.ThresholdDays,
 		}
 		if s.WebhookURLEnc != "" {
-			if url, derr := crypto.Decrypt(s.WebhookURLEnc, h.cfg.JWTSecret); derr == nil {
+			if url, derr := crypto.Decrypt(s.WebhookURLEnc, h.cfg.EncryptionKey); derr == nil {
 				cfg.WebhookURL = url
 			}
 		}

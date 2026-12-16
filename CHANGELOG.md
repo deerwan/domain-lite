@@ -8,6 +8,22 @@ Early releases are documented in [GitHub Releases](https://github.com/deerwan/do
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-16
+
+### Added
+
+- 首次启动口令初始化管理员，支持网页修改用户名和密码及命令行重置密码
+- 自动生成并持久化应用主密钥，分离 JWT 签名与凭据加密密钥
+
+### Changed
+
+- Docker Compose 首次部署无需预设 `JWT_SECRET` 或管理员默认密码
+- DNS 服务商 AccessKey 改为加密存储，并支持旧版数据迁移
+
+### Security
+
+- 修改管理员账户信息或重置密码后，撤销此前签发的登录令牌
+
 ## [2.2.0] - 2026-12-16
 
 ### Added
@@ -54,6 +70,7 @@ Early releases are documented in [GitHub Releases](https://github.com/deerwan/do
 
 - 升级 `react-router-dom` 至 7.x，修复 ReDoS、开放重定向等 4 个安全漏洞
 
-[Unreleased]: https://github.com/deerwan/domain-lite/compare/v2.2.0...HEAD
+[Unreleased]: https://github.com/deerwan/domain-lite/compare/v2.3.0...HEAD
+[2.3.0]: https://github.com/deerwan/domain-lite/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/deerwan/domain-lite/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/deerwan/domain-lite/compare/v1.0.1...v2.1.0

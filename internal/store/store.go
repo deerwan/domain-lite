@@ -1,16 +1,17 @@
 package store
 
 import (
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 
+	"domain-lite/internal/crypto"
+	"domain-lite/internal/model"
+
 	"github.com/glebarez/sqlite"
-	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
-
-	"domain-lite/internal/model"
 )
 
 // Init 打开（或创建）SQLite 数据库并执行自动迁移。
@@ -33,34 +34,78 @@ func Init(dbPath string) *gorm.DB {
 	return db
 }
 
-// SeedAdmin 在库中无用户时创建默认管理员（自用场景开箱即用）。
-// 默认账号 admin / admin123，可通过环境变量 ADMIN_USERNAME / ADMIN_PASSWORD 覆盖。
-func SeedAdmin(db *gorm.DB) {
-	var cnt int64
-	db.Model(&model.User{}).Count(&cnt)
-	if cnt > 0 {
-		return
+// HasUsers reports whether initial administrator setup has completed.
+func HasUsers(db *gorm.DB) (bool, error) {
+	var count int64
+	if err := db.Model(&model.User{}).Count(&count).Error; err != nil {
+		return false, err
 	}
-	username := getenv("ADMIN_USERNAME", "admin")
-	password := getenv("ADMIN_PASSWORD", "admin123")
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
-	if err != nil {
-		log.Fatalf("seed admin: %v", err)
-	}
-	if err := db.Create(&model.User{
-		Username:     username,
-		PasswordHash: string(hash),
-		Role:         "admin",
-	}).Error; err != nil {
-		log.Fatalf("seed admin: %v", err)
-	}
-	log.Printf("seeded default admin user %q (set ADMIN_USERNAME/ADMIN_PASSWORD to override)", username)
+	return count > 0, nil
 }
 
-// getenv 读取环境变量，缺失时返回默认值。
-func getenv(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
+// MigrateCredentials encrypts legacy plaintext access keys and re-encrypts
+// values written by the previous release's direct JWT_SECRET derivation.
+func MigrateCredentials(db *gorm.DB, encryptionKey, legacyMasterKey string) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		return migrateCredentials(tx, encryptionKey, legacyMasterKey)
+	})
+}
+
+func migrateCredentials(db *gorm.DB, encryptionKey, legacyMasterKey string) error {
+	var accounts []model.DnsAccount
+	if err := db.Find(&accounts).Error; err != nil {
+		return fmt.Errorf("load DNS accounts for credential migration: %w", err)
 	}
-	return def
+	for _, account := range accounts {
+		updates := map[string]any{}
+		if account.AccessKeyEnc == "" && account.AccessKey != "" {
+			enc, err := crypto.Encrypt(account.AccessKey, encryptionKey)
+			if err != nil {
+				return fmt.Errorf("encrypt access key for account %d: %w", account.ID, err)
+			}
+			updates["access_key_enc"] = enc
+			updates["access_key"] = ""
+		} else if account.AccessKey != "" {
+			updates["access_key"] = ""
+		}
+		if account.SecretEnc != "" {
+			plain, legacy, err := crypto.DecryptWithLegacy(account.SecretEnc, encryptionKey, legacyMasterKey)
+			if err != nil {
+				return fmt.Errorf("decrypt DNS secret for account %d: key mismatch or damaged data", account.ID)
+			}
+			if legacy {
+				enc, err := crypto.Encrypt(plain, encryptionKey)
+				if err != nil {
+					return fmt.Errorf("re-encrypt DNS secret for account %d: %w", account.ID, err)
+				}
+				updates["secret_enc"] = enc
+			}
+		}
+		if len(updates) > 0 {
+			if err := db.Model(&account).Updates(updates).Error; err != nil {
+				return fmt.Errorf("save migrated DNS account %d: %w", account.ID, err)
+			}
+		}
+	}
+
+	var settings []model.NotifySetting
+	if err := db.Where("webhook_url_enc <> ''").Find(&settings).Error; err != nil {
+		return fmt.Errorf("load notification credentials for migration: %w", err)
+	}
+	for _, setting := range settings {
+		plain, legacy, err := crypto.DecryptWithLegacy(setting.WebhookURLEnc, encryptionKey, legacyMasterKey)
+		if err != nil {
+			return fmt.Errorf("decrypt webhook for user %d: key mismatch or damaged data", setting.UserID)
+		}
+		if legacy {
+			enc, err := crypto.Encrypt(plain, encryptionKey)
+			if err != nil {
+				return fmt.Errorf("re-encrypt webhook for user %d: %w", setting.UserID, err)
+			}
+			if err := db.Model(&setting).Update("webhook_url_enc", enc).Error; err != nil {
+				return fmt.Errorf("save migrated webhook for user %d: %w", setting.UserID, err)
+			}
+		}
+	}
+	return nil
 }

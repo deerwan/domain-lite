@@ -3,6 +3,7 @@ package crypto
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,7 +11,17 @@ import (
 	"io"
 )
 
-// key 由 JWT secret 派生出 32 字节 AES-256 密钥。
+// DeriveKeys derives purpose-specific secrets from the persistent master key.
+func DeriveKeys(master string) (jwtKey, encryptionKey string) {
+	derive := func(purpose string) string {
+		mac := hmac.New(sha256.New, []byte(master))
+		_, _ = mac.Write([]byte(purpose))
+		return hex.EncodeToString(mac.Sum(nil))
+	}
+	return derive("domain-lite/jwt-signing/v1"), derive("domain-lite/data-encryption/v1")
+}
+
+// key derives the AES-256 key from an application encryption secret.
 func key(secret string) [32]byte {
 	return sha256.Sum256([]byte(secret))
 }
@@ -59,4 +70,21 @@ func Decrypt(enc, secret string) (string, error) {
 		return "", err
 	}
 	return string(plain), nil
+}
+
+// DecryptWithLegacy supports the previous release, which encrypted values
+// directly with SHA-256(master key). The boolean reports use of that format.
+func DecryptWithLegacy(enc, encryptionKey, legacyMasterKey string) (string, bool, error) {
+	plain, err := Decrypt(enc, encryptionKey)
+	if err == nil {
+		return plain, false, nil
+	}
+	if legacyMasterKey == "" || legacyMasterKey == encryptionKey {
+		return "", false, err
+	}
+	legacyPlain, legacyErr := Decrypt(enc, legacyMasterKey)
+	if legacyErr != nil {
+		return "", false, err
+	}
+	return legacyPlain, true, nil
 }

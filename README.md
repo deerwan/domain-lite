@@ -1,21 +1,32 @@
+# DomainLite
 
-## Docker 部署
+[![license](https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square)](LICENSE)
+[![docker pulls](https://img.shields.io/docker/pulls/mrdeer1997/domain-lite?label=docker%20pulls&style=flat-square)](https://hub.docker.com/r/mrdeer1997/domain-lite)
+[![release](https://img.shields.io/github/v/release/deerwan/domain-lite?label=release&style=flat-square)](https://github.com/deerwan/domain-lite/releases/latest)
+[![Stars](https://img.shields.io/github/stars/deerwan/domain-lite?style=social)](https://github.com/deerwan/domain-lite/stargazers)
+[![Forks](https://img.shields.io/github/forks/deerwan/domain-lite?style=social)](https://github.com/deerwan/domain-lite/forks)
 
-### 方式：`docker run`
+轻量域名与 DNS 解析管理后台。后端是 Go 单二进制，前端用 React + Ant Design 构建，构建产物通过 Go `embed` 打进二进制，部署时只需要一个容器或可执行文件。
 
-```bash
-docker run -d \
-  --name domain-lite \
-  -p 8080:8080 \
-  -e JWT_SECRET=$(openssl rand -base64 32) \# 生成一个随机字符串
-  -e ADMIN_USERNAME=myadmin \
-  -e ADMIN_PASSWORD=mypassword \
-  -v domain-lite-data:/data \
-  --restart unless-stopped \
-  mrdeer1997/domain-lite:latest
-```
+## 功能
 
-### 镜像标签说明
+- 域名概览：总量、即将到期、已过期等统计
+- 域名列表：手工添加、批量 WHOIS 刷新、到期时间管理
+- DNS 账户：支持 Cloudflare、阿里云、腾讯云等服务商
+- DNS 解析：区域与记录增删改查、变更日志
+- 通知设置：飞书、企业微信、Telegram、通用 Webhook 临期提醒
+- 到期日历：按日期查看域名到期分布
+- 全局菜单搜索：`Ctrl/Cmd + K`
+- 侧栏折叠与移动端抽屉：`Ctrl/Cmd + B`
+- 主题：浅色 / 深色 / 自动（跟随系统）
 
-- `:latest` —— 稳定版，仅在某次 `v*` 发版时更新，**生产/部署请用这个**。
-- `:dev` —— 滚动预览版，跟随 `main` 分支的最新提交，可能包含未发布、不稳定的改动。想提前体验新功能或排查问题时使用：
+## 技术栈
+
+- 后端：Go、Gin、GORM、SQLite、JWT、Go embed
+- 前端：React 18、TypeScript、Vite 6、Ant Design 5、React Router 7、Zustand、Axios
+- 数据库：SQLite，无需额外数据库服务
+- 包管理：Go Modules、pnpm
+
+## 许可证
+
+MIT License，见 [LICENSE](LICENSE)。

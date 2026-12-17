@@ -4,6 +4,8 @@ import { App, Button, Card, Form, Input, Typography } from "antd";
 import { KeyOutlined, LockOutlined, UserOutlined } from "@ant-design/icons";
 import { createInitialAdmin } from "@/api/auth";
 import { errorMessage } from "@/lib/http";
+import ThemeSwitch from "@/components/ThemeSwitch";
+import { useEffectiveTheme } from "@/store/ui";
 
 interface SetupValues {
   token: string;
@@ -20,6 +22,7 @@ export default function Setup({ onComplete }: SetupProps) {
   const { message } = App.useApp();
   const navigate = useNavigate();
   const [loading, setLoading] = useState(false);
+  const isDark = useEffectiveTheme() === "dark";
 
   const onFinish = async (values: SetupValues) => {
     setLoading(true);
@@ -46,12 +49,13 @@ export default function Setup({ onComplete }: SetupProps) {
         display: "grid",
         placeItems: "center",
         padding: 24,
-        background: "linear-gradient(135deg, #1677ff 0%, #0958d9 100%)"
+        background: isDark ? "#141414" : "#ffffff"
       }}
     >
+      <ThemeSwitch variant="toggle" />
       <Card style={{ width: "min(440px, 100%)" }} styles={{ body: { padding: 32 } }}>
         <img
-          src="/logo.png"
+          src="/logo.svg"
           alt="DomainLite"
           style={{ width: 56, height: 56, display: "block", margin: "0 auto 12px" }}
         />

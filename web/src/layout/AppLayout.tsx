@@ -16,27 +16,24 @@ import {
   type MenuProps
 } from "antd";
 import {
-  BgColorsOutlined,
-  CheckOutlined,
   DownOutlined,
   LogoutOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
-  MoonOutlined,
   SearchOutlined,
-  SunOutlined,
+  SettingOutlined,
   UserOutlined
 } from "@ant-design/icons";
 import { menuEntries } from "@/config/menus";
 import { updateAccount } from "@/api/auth";
 import { errorMessage } from "@/lib/http";
 import { useAuthStore } from "@/store/auth";
+import SettingsDrawer from "@/components/SettingsDrawer";
 import {
   useEffectiveTheme,
   useIsMobile,
   useUIStore,
-  type EffectiveThemeMode,
-  type ThemeMode
+  type EffectiveThemeMode
 } from "@/store/ui";
 
 const GlobalSearch = lazy(() => import("@/components/GlobalSearch"));
@@ -50,12 +47,6 @@ interface AccountFormValues {
   new_password?: string;
   confirm_password?: string;
 }
-
-const themeText: Record<ThemeMode, string> = {
-  light: "浅色",
-  dark: "深色",
-  auto: "自动（跟随系统）"
-};
 
 interface SidebarNavProps {
   collapsed: boolean;
@@ -94,7 +85,7 @@ function SidebarNav({
           }}
         >
           <img
-            src="/logo.png"
+            src="/logo.svg"
             alt=""
             style={{ width: 28, height: 28, flexShrink: 0 }}
           />
@@ -120,8 +111,6 @@ export default function AppLayout() {
   const logout = useAuthStore(state => state.logout);
   const { token } = theme.useToken();
 
-  const preference = useUIStore(state => state.mode);
-  const setMode = useUIStore(state => state.setMode);
   const collapsed = useUIStore(state => state.sidebarCollapsed);
   const setCollapsed = useUIStore(state => state.setSidebarCollapsed);
   const effectiveMode = useEffectiveTheme();
@@ -129,6 +118,7 @@ export default function AppLayout() {
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [accountSaving, setAccountSaving] = useState(false);
   const [accountForm] = Form.useForm<AccountFormValues>();
@@ -193,24 +183,6 @@ export default function AppLayout() {
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
   }, [collapsed, isMobile, setCollapsed]);
-
-  const themeItems: MenuProps["items"] = [
-    {
-      key: "light",
-      icon: preference === "light" ? <CheckOutlined /> : <SunOutlined />,
-      label: "浅色"
-    },
-    {
-      key: "dark",
-      icon: preference === "dark" ? <CheckOutlined /> : <MoonOutlined />,
-      label: "深色"
-    },
-    {
-      key: "auto",
-      icon: preference === "auto" ? <CheckOutlined /> : <BgColorsOutlined />,
-      label: "自动（跟随系统）"
-    }
-  ];
 
   return (
     <>
@@ -279,27 +251,12 @@ export default function AppLayout() {
                   <span className="shortcut-hint">{searchShortcut}</span>
                 )}
               </Button>
-              <Dropdown
-                menu={{
-                  items: themeItems,
-                  onClick: ({ key }) => setMode(key as ThemeMode)
-                }}
-                placement="bottomRight"
-              >
-                <Button
-                  type="text"
-                  icon={
-                    preference === "auto" ? (
-                      <BgColorsOutlined />
-                    ) : preference === "dark" ? (
-                      <MoonOutlined />
-                    ) : (
-                      <SunOutlined />
-                    )
-                  }
-                  title={`主题：${themeText[preference]}`}
-                />
-              </Dropdown>
+              <Button
+                type="text"
+                icon={<SettingOutlined />}
+                onClick={() => setSettingsOpen(true)}
+                title="界面设置"
+              />
               <Dropdown
                 menu={{
                   items: [
@@ -360,7 +317,7 @@ export default function AppLayout() {
         title={
           <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <img
-              src="/logo.png"
+              src="/logo.svg"
               alt=""
               style={{ width: 24, height: 24, flexShrink: 0 }}
             />
@@ -392,6 +349,11 @@ export default function AppLayout() {
         </Suspense>
       )}
 
+      <SettingsDrawer
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+      />
+
       <Modal
         title="账户设置"
         open={accountOpen}
@@ -400,7 +362,7 @@ export default function AppLayout() {
         confirmLoading={accountSaving}
         okText="保存并重新登录"
         cancelText="取消"
-        destroyOnClose
+        destroyOnHidden
       >
         <Form<AccountFormValues>
           form={accountForm}

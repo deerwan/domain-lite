@@ -10,6 +10,8 @@ const emptyStats: StatsResult = {
   total_domains: 0,
   expiring_soon: 0,
   expired: 0,
+  ssl_expiring_soon: 0,
+  ssl_expired: 0,
   accounts: 0,
   threshold_days: 30,
   by_account: [],
@@ -44,9 +46,12 @@ export default function Dashboard() {
     setSyncing(true);
     try {
       const result = await enrichWhois();
-      message.success(
-        `同步完成：成功 ${result.data.success} / 失败 ${result.data.failed}`
-      );
+      const summary = `同步完成：成功 ${result.data.success} / 失败 ${result.data.failed}`;
+      if (result.data.failed > 0) {
+        message.warning(summary);
+      } else {
+        message.success(summary);
+      }
       await load();
     } catch (error) {
       message.error(errorMessage(error));
@@ -135,6 +140,21 @@ export default function Dashboard() {
         <Col xs={12} sm={6}>
           <Card hoverable>
             <Statistic title="已过期" value={stats.expired} valueStyle={{ color: "#ff4d4f" }} />
+          </Card>
+        </Col>
+        <Col xs={12} sm={6}>
+          <Card hoverable>
+            <Statistic title="证书临期（≤阈值）" value={stats.ssl_expiring_soon} />
+            <div className="text-muted">阈值 {stats.threshold_days} 天</div>
+          </Card>
+        </Col>
+        <Col xs={12} sm={6}>
+          <Card hoverable>
+            <Statistic
+              title="证书已过期"
+              value={stats.ssl_expired}
+              valueStyle={{ color: "#ff4d4f" }}
+            />
           </Card>
         </Col>
         <Col xs={12} sm={6}>

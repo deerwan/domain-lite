@@ -13,6 +13,8 @@ interface PlatformMeta {
   desc: string;
   webhook: boolean;
   chatId: boolean;
+  chatLabel?: string;
+  chatPlaceholder?: string;
   tokenMode?: boolean;
   tokenPlaceholder: string;
   hint: string;
@@ -37,6 +39,26 @@ const platforms: Record<string, PlatformMeta> = {
     tokenPlaceholder: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxx",
     hint: "粘贴企业微信群机器人 Webhook 地址。",
     howto: "企业微信群聊 → 添加群机器人 → 获取 Webhook 地址"
+  },
+  dingtalk: {
+    title: "钉钉",
+    desc: "通过钉钉群机器人推送文本消息。",
+    webhook: true,
+    chatId: false,
+    tokenPlaceholder: "https://oapi.dingtalk.com/robot/send?access_token=xxxx",
+    hint: "钉钉机器人建议使用自定义关键词或 IP 白名单安全设置。",
+    howto: "钉钉群 → 群设置 → 机器人 → 添加自定义机器人 → 复制 Webhook"
+  },
+  email: {
+    title: "邮件",
+    desc: "通过 SMTP 发送纯文本邮件，SMTP 参数可在页面配置并加密保存。",
+    webhook: false,
+    chatId: true,
+    chatLabel: "收件人",
+    chatPlaceholder: "a@example.com, b@example.com",
+    tokenPlaceholder: "",
+    hint: "SMTP 密码保存后不会回显；留空表示保持不变，环境变量作为兜底。",
+    howto: "填写下方 SMTP 配置和收件人，然后保存或发送测试"
   },
   telegram: {
     title: "Telegram",
@@ -66,6 +88,12 @@ interface NotifyFormValues {
   chat_id?: string;
   threshold_days: number;
   sync_interval_min: number;
+  email_host?: string;
+  email_port?: number;
+  email_username?: string;
+  email_password?: string;
+  email_from?: string;
+  email_tls?: string;
 }
 
 function resolveWebhook(type: string, webhookUrl?: string): string | undefined {
@@ -99,7 +127,13 @@ export default function Notify() {
         chat_id: result.data.chat_id || "",
         threshold_days: result.data.threshold_days || 30,
         sync_interval_min: result.data.sync_interval_min || 720,
-        webhook_url: ""
+        webhook_url: "",
+        email_host: result.data.email_host || "",
+        email_port: result.data.email_port || 587,
+        email_username: result.data.email_username || "",
+        email_from: result.data.email_from || "",
+        email_tls: result.data.email_tls || "starttls",
+        email_password: ""
       });
     } catch (error) {
       message.error(errorMessage(error));
@@ -118,7 +152,13 @@ export default function Notify() {
         webhook_url: resolveWebhook(values.type, values.webhook_url),
         chat_id: values.chat_id || "",
         threshold_days: values.threshold_days,
-        sync_interval_min: values.sync_interval_min
+        sync_interval_min: values.sync_interval_min,
+        email_host: values.email_host || "",
+        email_port: values.email_port || 587,
+        email_username: values.email_username || "",
+        email_password: values.email_password || "",
+        email_from: values.email_from || "",
+        email_tls: values.email_tls || "starttls"
       });
       message.success("已保存");
       await load();
@@ -137,10 +177,17 @@ export default function Notify() {
         type: values.type,
         webhook_url: resolveWebhook(values.type, values.webhook_url),
         chat_id: values.chat_id || "",
-        threshold_days: values.threshold_days
+        threshold_days: values.threshold_days,
+        email_host: values.email_host || "",
+        email_port: values.email_port || 587,
+        email_username: values.email_username || "",
+        email_password: values.email_password || "",
+        email_from: values.email_from || "",
+        email_tls: values.email_tls || "starttls"
       });
       message.success("测试消息已发送，请检查收件端");
       form.setFieldValue("webhook_url", "");
+      form.setFieldValue("email_password", "");
     } catch (error) {
       message.error(errorMessage(error));
     } finally {
@@ -152,7 +199,13 @@ export default function Notify() {
     void load();
   }, []);
 
-  const currentConfigured = settings?.has_webhook && settings.type === type;
+  const currentConfigured =
+    settings?.type === type &&
+    (type === "email"
+      ? !!settings.email_host || !!settings.email_from || settings.has_email_password
+      : meta.webhook
+        ? !!settings.has_webhook
+        : !!settings.chat_id);
 
   return (
     <Card loading={loading}>
@@ -182,7 +235,9 @@ export default function Notify() {
             options={[
               { value: "feishu", label: "飞书" },
               { value: "wecom", label: "企业微信" },
+              { value: "dingtalk", label: "钉钉" },
               { value: "telegram", label: "Telegram" },
+              { value: "email", label: "邮件" },
               { value: "generic", label: "通用 Webhook" }
             ]}
           />
@@ -201,6 +256,46 @@ export default function Notify() {
           style={{ background: token.colorFillQuaternary, marginBottom: 16 }}
         >
           <Typography.Paragraph type="secondary">{meta.desc}</Typography.Paragraph>
+          {type === "email" && (
+            <>
+              <Typography.Paragraph type="secondary" style={{ marginBottom: 12 }}>
+                {meta.hint}
+              </Typography.Paragraph>
+              <Form.Item
+                label="SMTP 主机"
+                name="email_host"
+                rules={[{ required: true, message: "请输入 SMTP 主机" }]}
+              >
+                <Input placeholder="smtp.example.com" />
+              </Form.Item>
+              <Form.Item label="端口" name="email_port" rules={[{ required: true }]}>
+                <InputNumber min={1} max={65535} style={{ width: "100%" }} />
+              </Form.Item>
+              <Form.Item label="用户名" name="email_username">
+                <Input autoComplete="username" placeholder="通常为邮箱地址" />
+              </Form.Item>
+              <Form.Item
+                label="密码"
+                name="email_password"
+                extra={settings?.has_email_password ? "已配置，留空则保持不变" : "留空则使用环境变量兜底"}
+              >
+                <Input.Password autoComplete="new-password" />
+              </Form.Item>
+              <Form.Item label="发件人" name="email_from">
+                <Input placeholder="noreply@example.com，留空使用用户名" />
+              </Form.Item>
+              <Form.Item label="加密方式" name="email_tls">
+                <Select
+                  style={{ width: 180 }}
+                  options={[
+                    { value: "starttls", label: "STARTTLS（587）" },
+                    { value: "ssl", label: "SSL（465）" },
+                    { value: "none", label: "不加密（仅内网）" }
+                  ]}
+                />
+              </Form.Item>
+            </>
+          )}
           {meta.webhook && (
             <Form.Item
               label={meta.tokenMode ? "BOT TOKEN" : "Webhook 地址"}
@@ -220,8 +315,8 @@ export default function Notify() {
             </Form.Item>
           )}
           {meta.chatId && (
-            <Form.Item label="Chat ID" name="chat_id">
-              <Input placeholder="Telegram 会话 / 频道 ID" />
+            <Form.Item label={meta.chatLabel || "Chat ID"} name="chat_id">
+              <Input placeholder={meta.chatPlaceholder || "Telegram 会话 / 频道 ID"} />
             </Form.Item>
           )}
           <Alert type="info" showIcon message={meta.howto} />

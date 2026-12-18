@@ -13,19 +13,18 @@ docker run -d \
 
 SQLite 数据库和自动生成的应用主密钥都保存在 `/data` 卷中。启动后运行 `docker logs domain-lite`，从日志复制一次性初始化口令，然后访问 `http://服务器地址:8080` 创建管理员。口令只在当前进程有效；未完成初始化前重启服务会生成新口令。
 
-### 从旧版本升级
+### 旧版本升级策略
 
-升级前先停止旧版容器并备份 SQLite 数据库。旧版本没有独立的主密钥文件，升级时必须临时提供旧版实际使用的 `JWT_SECRET`，程序会创建主密钥文件并迁移加密数据。使用本项目旧版 Compose 默认值的安装，其旧密钥是 `change-me-in-production`；如果之前通过 `.env` 设置过 `JWT_SECRET`，必须使用那个值。保留现有 Docker 数据卷，不要在停止容器时删除数据卷。
+当前版本不再兼容旧版部署方式或旧版数据，**必须全新部署**。旧数据库不会自动导入，旧版环境变量和迁移命令均不再支持。
 
-使用新版 `docker-compose.yml` 和新镜像后，先执行一次迁移命令：
+从旧版本迁移时请按以下步骤操作：
 
-```bash
-docker compose run --rm \
-  -e JWT_SECRET='旧版实际使用的密钥' \
-  domain-lite migrate-credentials
-```
+1. 停止旧容器并自行备份旧 SQLite 数据库与 `.domain-lite.key`（如存在）。
+2. 使用新的数据卷启动新容器，不要挂载或复用旧 `/data` 卷。
+3. 从启动日志复制一次性初始化口令，重新创建管理员。
+4. 重新添加 DNS 账户、通知设置，并等待一次 WHOIS 同步。
 
-迁移成功后，`/data/.domain-lite.key` 已保存新派生密钥所需的主密钥；之后运行 `docker compose up -d`，不再设置 `JWT_SECRET`。备份时始终同时备份数据库和 `.domain-lite.key`。如果旧数据库已经存在但密钥文件丢失，且原 `JWT_SECRET` 也无法找回，程序会拒绝启动，因为无法安全恢复已加密的 DNS 凭据。
+旧数据不会自动导入。需要保留历史数据时，请在旧环境中人工导出后再在新实例中重新配置。
 
 ### 忘记管理员密码
 
@@ -39,7 +38,7 @@ docker compose exec domain-lite domain-lite reset-password
 
 ## 发布
 
-发布 GitHub Release 时会触发 `.github/workflows/docker-publish.yml`，构建并推送 Docker 镜像。当前版本：`v2.4.0`。
+发布 GitHub Release 时会触发 `.github/workflows/docker-publish.yml`，构建并推送 Docker 镜像。当前版本：`v3.0.0`。
 
 镜像支持 `linux/amd64`、`linux/arm64`、`linux/arm/v7`。
 

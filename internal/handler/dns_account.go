@@ -40,7 +40,7 @@ func (h *DnsAccountHandler) List(c *gin.Context) {
 	}
 	out := make([]gin.H, 0, len(accounts))
 	for _, a := range accounts {
-		accessKey := a.AccessKey
+		accessKey := ""
 		if a.AccessKeyEnc != "" {
 			var err error
 			accessKey, err = crypto.Decrypt(a.AccessKeyEnc, h.cfg.EncryptionKey)

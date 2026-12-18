@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { App, Alert, Button, Card, Form, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag } from "antd";
 import type { ColumnsType } from "antd/es/table";
@@ -8,12 +8,85 @@ import {
   listDnsAccounts,
   listRecords,
   listZones,
+  previewRecord,
   updateRecord
 } from "@/api/domain";
+import { downloadCsv } from "@/lib/csv";
 import { errorMessage } from "@/lib/http";
-import type { DnsAccountItem, DnsRecord, Zone } from "@/types/api";
+import type { DnsAccountItem, DnsRecord, RecordPreview, Zone } from "@/types/api";
+import dayjs from "dayjs";
 
 const recordTypes = ["A", "AAAA", "CNAME", "MX", "TXT", "NS", "SRV", "CAA", "HTTPS", "SVCB"];
+
+function previewFieldLabel(field: string): string {
+  const labels: Record<string, string> = {
+    name: "主机记录",
+    type: "类型",
+    content: "记录值",
+    ttl: "TTL",
+    priority: "优先级",
+    proxied: "代理"
+  };
+  return labels[field] || field;
+}
+
+function previewValue(value: string | number | boolean | null | undefined): string {
+  if (value === null || value === undefined || value === "") return "—";
+  if (typeof value === "boolean") return value ? "是" : "否";
+  return String(value);
+}
+
+function recordSummary(record?: DnsRecord | null): string {
+  if (!record) return "—";
+  return `${record.name}  ${record.type}  ${record.content}`;
+}
+
+function renderPreview(preview: RecordPreview): ReactNode {
+  const actionLabel: Record<string, string> = {
+    create: "新增记录",
+    update: "修改记录",
+    delete: "删除记录"
+  };
+  return (
+    <div>
+      <p style={{ marginTop: 0 }}>操作：{actionLabel[preview.action] || preview.action}</p>
+      {preview.action === "update" ? (
+        preview.changes.length > 0 ? (
+          <div style={{ marginBottom: 12 }}>
+            {preview.changes.map(change => (
+              <div key={change.field} style={{ marginBottom: 6 }}>
+                <b>{previewFieldLabel(change.field)}</b>：
+                <span>{previewValue(change.before)}</span>
+                {" → "}
+                <span>{previewValue(change.after)}</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-muted">没有检测到字段变化</p>
+        )
+      ) : (
+        <p style={{ wordBreak: "break-all" }}>
+          {recordSummary(preview.action === "create" ? preview.after : preview.before)}
+        </p>
+      )}
+      {preview.warnings.length > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          message="注意事项"
+          description={
+            <ul style={{ margin: 0, paddingLeft: 18 }}>
+              {preview.warnings.map((warning, index) => (
+                <li key={`${index}-${warning}`}>{warning}</li>
+              ))}
+            </ul>
+          }
+        />
+      )}
+    </div>
+  );
+}
 
 function typeLabel(type: string): string {
   const map: Record<string, string> = {
@@ -42,6 +115,8 @@ export default function DnsRecords() {
   const [accounts, setAccounts] = useState<DnsAccountItem[]>([]);
   const [zones, setZones] = useState<Zone[]>([]);
   const [records, setRecords] = useState<DnsRecord[]>([]);
+  const [keyword, setKeyword] = useState("");
+  const [typeFilter, setTypeFilter] = useState<string | undefined>();
   const [accountId, setAccountId] = useState<number | undefined>();
   const [zone, setZone] = useState<string>();
   const [loadingZones, setLoadingZones] = useState(false);
@@ -91,7 +166,45 @@ export default function DnsRecords() {
   function onZoneChange(value: string | undefined) {
     setZone(value);
     setRecords([]);
+    setKeyword("");
+    setTypeFilter(undefined);
     if (value && accountId) void loadRecords(accountId, value);
+  }
+
+  const recordTypeOptions = useMemo(() => {
+    return Array.from(new Set(records.map(record => record.type)))
+      .sort()
+      .map(value => ({ value, label: value }));
+  }, [records]);
+
+  const filteredRecords = useMemo(() => {
+    const needle = keyword.trim().toLowerCase();
+    return records.filter(record => {
+      if (typeFilter && record.type !== typeFilter) return false;
+      if (!needle) return true;
+      return [record.name, record.type, record.content]
+        .join(" ")
+        .toLowerCase()
+        .includes(needle);
+    });
+  }, [records, keyword, typeFilter]);
+
+  function exportCsv() {
+    if (!zone) return;
+    const suffix = zone.replace(/[^a-zA-Z0-9.-]/g, "_");
+    downloadCsv<DnsRecord>(
+      `records-${suffix}-${dayjs().format("YYYYMMDD-HHmm")}.csv`,
+      [
+        { title: "Zone", value: () => zone },
+        { title: "主机记录", value: record => record.name },
+        { title: "类型", value: record => record.type },
+        { title: "记录值", value: record => record.content },
+        { title: "TTL", value: record => record.ttl },
+        { title: "优先级", value: record => record.priority },
+        { title: "代理", value: record => (record.proxied === undefined ? "" : record.proxied ? "是" : "否") }
+      ],
+      filteredRecords
+    );
   }
 
   function openAdd() {
@@ -125,41 +238,70 @@ export default function DnsRecords() {
       priority: values.priority
     };
     if (isCloudflare) payload.proxied = values.proxied;
+
     setSaving(true);
     try {
-      if (editingId) {
-        await updateRecord(accountId, zone, editingId, payload);
-        message.success("已更新");
-      } else {
-        await createRecord(accountId, zone, payload);
-        message.success("已添加");
-      }
-      setOpen(false);
-      await loadRecords(accountId, zone);
+      const preview = await previewRecord(accountId, zone, {
+        action: editingId ? "update" : "create",
+        ...(editingId ? { record_id: editingId } : {}),
+        record: payload
+      });
+      modal.confirm({
+        title: editingId ? "确认修改记录" : "确认新增记录",
+        content: renderPreview(preview.data),
+        okText: "确认应用",
+        cancelText: "取消",
+        onOk: async () => {
+          try {
+            if (editingId) {
+              await updateRecord(accountId, zone, editingId, payload);
+              message.success("已更新");
+            } else {
+              await createRecord(accountId, zone, payload);
+              message.success("已添加");
+            }
+            setOpen(false);
+            await loadRecords(accountId, zone);
+          } catch (error) {
+            message.error(`${editingId ? "更新失败" : "创建失败"}：${errorMessage(error)}`);
+            throw error;
+          }
+        }
+      });
     } catch (error) {
-      message.error(`${editingId ? "更新失败" : "创建失败"}：${errorMessage(error)}`);
+      message.error(`预览失败：${errorMessage(error)}`);
     } finally {
       setSaving(false);
     }
   }
 
-  function remove(row: DnsRecord) {
+  async function remove(row: DnsRecord) {
     if (!accountId || !zone) return;
-    modal.confirm({
-      title: "提示",
-      content: `确认删除记录「${row.name} ${row.type} ${row.content}」？`,
-      okText: "确认",
-      cancelText: "取消",
-      onOk: async () => {
-        try {
-          await deleteRecord(accountId, zone, row.id);
-          message.success("已删除");
-          await loadRecords(accountId, zone);
-        } catch (error) {
-          message.error(`删除失败：${errorMessage(error)}`);
+    try {
+      const preview = await previewRecord(accountId, zone, {
+        action: "delete",
+        record_id: row.id
+      });
+      modal.confirm({
+        title: "确认删除记录",
+        content: renderPreview(preview.data),
+        okText: "确认删除",
+        okButtonProps: { danger: true },
+        cancelText: "取消",
+        onOk: async () => {
+          try {
+            await deleteRecord(accountId, zone, row.id);
+            message.success("已删除");
+            await loadRecords(accountId, zone);
+          } catch (error) {
+            message.error(`删除失败：${errorMessage(error)}`);
+            throw error;
+          }
         }
-      }
-    });
+      });
+    } catch (error) {
+      message.error(`预览失败：${errorMessage(error)}`);
+    }
   }
 
   useEffect(() => {
@@ -253,6 +395,25 @@ export default function DnsRecords() {
               onChange={onZoneChange}
               options={zones.map(item => ({ value: item.id, label: item.name }))}
             />
+            <Input.Search
+              allowClear
+              placeholder="搜索记录名 / 类型 / 值"
+              style={{ width: 200 }}
+              value={keyword}
+              onChange={event => setKeyword(event.target.value)}
+            />
+            <Select
+              allowClear
+              placeholder="全部类型"
+              style={{ width: 120 }}
+              value={typeFilter}
+              onChange={value => setTypeFilter(value)}
+              options={recordTypeOptions}
+            />
+            <span className="text-muted">共 {filteredRecords.length} 条</span>
+            <Button disabled={!zone} onClick={exportCsv}>
+              导出 CSV
+            </Button>
             <Button type="primary" disabled={!zone} onClick={openAdd}>
               新增记录
             </Button>
@@ -294,10 +455,15 @@ export default function DnsRecords() {
             rowKey="id"
             loading={loadingRecords}
             columns={columns}
-            dataSource={records}
+            dataSource={filteredRecords}
             bordered
             scroll={{ x: 900 }}
-            locale={{ emptyText: "该域名下暂无解析记录" }}
+            pagination={{
+              pageSize: 10,
+              showSizeChanger: true,
+              showTotal: total => `共 ${total} 条`
+            }}
+            locale={{ emptyText: "没有匹配的解析记录" }}
           />
         )}
       </Card>

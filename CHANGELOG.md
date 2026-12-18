@@ -8,6 +8,30 @@ Early releases are documented in [GitHub Releases](https://github.com/deerwan/do
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-18
+
+### Added
+
+- SSL 证书到期监控：只读检查域名 443 端口证书，展示签发者/到期日并纳入临期通知
+- 通知渠道新增邮件 SMTP（网页配置，密码加密保存且不回显）与钉钉 Webhook
+- 解析记录新增/修改/删除前支持只读 dry-run/diff 预览，并提示重复记录、CNAME apex、MX 代理等风险
+- 域名、解析记录、变更日志支持搜索、筛选、分页与 CSV 导出
+- 新增 GitHub Actions CI，执行 Go vet/test 与前端类型检查/构建
+
+### Fixed
+
+- 共享同一个 DomainHandler 实例，使手动 WHOIS 同步与定时同步真正互斥
+- 静态入口不再被缓存，哈希资源使用长期缓存，缺失静态资源返回 404
+- 通知失败日志对 Webhook URL 脱敏，并校验 Telegram 业务响应
+- 手动钉住的 WHOIS 信息不再被失败的自动同步标记为「同步失败」
+
+### Removed
+
+- 移除旧版 `JWT_SECRET` 密钥迁移逻辑、`migrate-credentials` 命令与相关启动参数
+- 移除旧版明文 `AccessKey` 兼容字段与回落读取逻辑
+- 文档不再提供旧版默认管理员环境变量说明，统一为一次性初始化口令流程
+- **破坏性变更**：不再支持复用旧数据库升级，必须使用全新数据卷部署并重新创建管理员与 DNS 账户
+
 ## [2.4.0] - 2026-12-18
 
 ### Added
@@ -94,7 +118,8 @@ Early releases are documented in [GitHub Releases](https://github.com/deerwan/do
 
 - 升级 `react-router-dom` 至 7.x，修复 ReDoS、开放重定向等 4 个安全漏洞
 
-[Unreleased]: https://github.com/deerwan/domain-lite/compare/v2.4.0...HEAD
+[Unreleased]: https://github.com/deerwan/domain-lite/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/deerwan/domain-lite/compare/v2.4.0...v3.0.0
 [2.4.0]: https://github.com/deerwan/domain-lite/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/deerwan/domain-lite/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/deerwan/domain-lite/compare/v2.1.0...v2.2.0

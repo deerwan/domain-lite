@@ -15,6 +15,7 @@ import (
 	"domain-lite/internal/model"
 	"domain-lite/internal/notify"
 	"domain-lite/internal/provider"
+	"domain-lite/internal/sslcheck"
 	"domain-lite/internal/whois"
 
 	"github.com/gin-gonic/gin"
@@ -56,6 +57,12 @@ type DiscoveredDomain struct {
 	SyncStatus  string     `json:"sync_status"`
 	SyncError   string     `json:"sync_error"`
 	LastCheck   *time.Time `json:"last_check"`
+	// SSL 证书检查结果
+	SSLExpireAt  *time.Time `json:"ssl_expire_at"`
+	SSLIssuer    string     `json:"ssl_issuer"`
+	SSLSubject   string     `json:"ssl_subject"`
+	SSLCheckedAt *time.Time `json:"ssl_checked_at"`
+	SSLError     string     `json:"ssl_error"`
 }
 
 // collectZones 并发拉取当前用户所有 DNS 账户下的域名(zone)，
@@ -177,6 +184,11 @@ func (h *DomainHandler) attachCache(uid any, disc []DiscoveredDomain) {
 			disc[i].SyncStatus = cd.SyncStatus
 			disc[i].SyncError = cd.SyncError
 			disc[i].LastCheck = cd.LastCheck
+			disc[i].SSLExpireAt = cd.SSLExpireAt
+			disc[i].SSLIssuer = cd.SSLIssuer
+			disc[i].SSLSubject = cd.SSLSubject
+			disc[i].SSLCheckedAt = cd.SSLCheckedAt
+			disc[i].SSLError = cd.SSLError
 		}
 	}
 }
@@ -204,6 +216,30 @@ func (h *DomainHandler) EnrichWHOIS(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
 	defer cancel()
 	total, success, failed, failedList := h.enrichAll(ctx, uid)
+	h.notifyExpiring(uid)
+	c.JSON(http.StatusOK, gin.H{
+		"code":    0,
+		"message": "ok",
+		"data": gin.H{
+			"total":      total,
+			"success":    success,
+			"failed":     failed,
+			"failedList": failedList,
+		},
+	})
+}
+
+// CheckSSL 对所有已识别域名执行只读 TLS 证书检查。
+func (h *DomainHandler) CheckSSL(c *gin.Context) {
+	uid, _ := c.Get("uid")
+	if !h.syncMu.TryLock() {
+		c.JSON(http.StatusConflict, gin.H{"code": 409, "message": "同步任务正在进行中，请稍后再试"})
+		return
+	}
+	defer h.syncMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
+	defer cancel()
+	total, success, failed, failedList := h.checkAllSSL(ctx, uid)
 	h.notifyExpiring(uid)
 	c.JSON(http.StatusOK, gin.H{
 		"code":    0,
@@ -256,9 +292,6 @@ func (h *DomainHandler) enrichAll(ctx context.Context, uid any) (total, success,
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
-				failed++
-				failedList = append(failedList, j.domain+": "+err.Error())
-				// 记录失败状态，便于前端标记「同步失败」。
 				var d model.Domain
 				if u, ok := uid.(uint); ok {
 					d.UserID = u
@@ -267,9 +300,28 @@ func (h *DomainHandler) enrichAll(ctx context.Context, uid any) (total, success,
 				d.Domain = j.domain
 				if dbErr := h.db.Where("user_id = ? AND domain = ? AND dns_account_id = ?", uid, j.domain, j.accountID).
 					FirstOrCreate(&d).Error; dbErr != nil {
+					failed++
 					failedList = append(failedList, j.domain+": 保存失败: "+dbErr.Error())
 					return
 				}
+				// 手动钉住的行不因 WHOIS 查询失败而变成「同步失败」。
+				if d.WhoisManual {
+					if dbErr := h.db.Model(&d).Updates(map[string]any{
+						"zone_id":     j.zoneID,
+						"last_check":  time.Now(),
+						"sync_status": "manual",
+						"sync_error":  "",
+					}).Error; dbErr != nil {
+						failed++
+						failedList = append(failedList, j.domain+": 保存失败: "+dbErr.Error())
+						return
+					}
+					success++
+					return
+				}
+				failed++
+				failedList = append(failedList, j.domain+": "+err.Error())
+				// 记录失败状态，便于前端标记「同步失败」。
 				if dbErr := h.db.Model(&d).Updates(map[string]any{
 					"zone_id":     j.zoneID,
 					"last_check":  time.Now(),
@@ -346,6 +398,97 @@ func (h *DomainHandler) enrichAll(ctx context.Context, uid any) (total, success,
 	return
 }
 
+// checkAllSSL 对所有已识别域名执行 TLS 证书检查并落库。同一域名只检查一次，
+// 结果写到该域名对应的所有 DNS 账户缓存行。
+func (h *DomainHandler) checkAllSSL(ctx context.Context, uid any) (total, success, failed int, failedList []string) {
+	disc, _ := h.collectZonesCached(ctx, uid, false)
+
+	type sslJob struct {
+		domain    string
+		accountID uint
+		zoneID    string
+	}
+	jobs := make([]sslJob, 0, len(disc))
+	domains := make([]string, 0, len(disc))
+	seenRow := make(map[string]bool, len(disc))
+	seenDomain := make(map[string]bool, len(disc))
+	for _, d := range disc {
+		key := d.Domain + "|" + strconv.Itoa(int(d.AccountID))
+		if seenRow[key] {
+			continue
+		}
+		seenRow[key] = true
+		jobs = append(jobs, sslJob{domain: d.Domain, accountID: d.AccountID, zoneID: d.ZoneID})
+		if !seenDomain[d.Domain] {
+			seenDomain[d.Domain] = true
+			domains = append(domains, d.Domain)
+		}
+	}
+	if len(jobs) == 0 {
+		return 0, 0, 0, nil
+	}
+
+	results := make(map[string]sslcheck.Info, len(domains))
+	var mu sync.Mutex
+	sem := make(chan struct{}, 10)
+	var wg sync.WaitGroup
+	for _, domain := range domains {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(domain string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			info := sslcheck.CheckDomain(ctx, domain, sslcheck.DefaultPort)
+			mu.Lock()
+			results[domain] = info
+			mu.Unlock()
+		}(domain)
+	}
+	wg.Wait()
+
+	total = len(jobs)
+	for _, j := range jobs {
+		info := results[j.domain]
+		var d model.Domain
+		if u, ok := uid.(uint); ok {
+			d.UserID = u
+		}
+		d.DnsAccountID = j.accountID
+		d.Domain = j.domain
+		if dbErr := h.db.Where("user_id = ? AND domain = ? AND dns_account_id = ?", uid, j.domain, j.accountID).
+			FirstOrCreate(&d).Error; dbErr != nil {
+			failed++
+			failedList = append(failedList, j.domain+": 保存失败: "+dbErr.Error())
+			continue
+		}
+
+		ok := info.Error == ""
+		upd := map[string]any{
+			"zone_id":        j.zoneID,
+			"ssl_checked_at": info.CheckedAt,
+		}
+		if ok {
+			upd["ssl_expire_at"] = info.ExpireAt
+			upd["ssl_issuer"] = info.Issuer
+			upd["ssl_subject"] = info.Subject
+			upd["ssl_error"] = ""
+			success++
+		} else {
+			upd["ssl_error"] = info.Error
+			failed++
+			failedList = append(failedList, j.domain+": "+info.Error)
+		}
+		if dbErr := h.db.Model(&d).Updates(upd).Error; dbErr != nil {
+			if ok {
+				success--
+				failed++
+			}
+			failedList = append(failedList, j.domain+": 保存失败: "+dbErr.Error())
+		}
+	}
+	return total, success, failed, failedList
+}
+
 // buildNotifyConfig 读取当前用户的通知配置：优先用数据库中的设置，未配置则回退到 env 默认值。
 // 返回 nil 表示无需发送（未启用或无 Webhook 地址）。
 func (h *DomainHandler) buildNotifyConfig(uid any) *notify.Config {
@@ -355,6 +498,7 @@ func (h *DomainHandler) buildNotifyConfig(uid any) *notify.Config {
 			Enabled:       s.Enabled,
 			Type:          s.Type,
 			ChatID:        s.ChatID,
+			EmailTo:       s.ChatID,
 			ThresholdDays: s.ThresholdDays,
 		}
 		if s.WebhookURLEnc != "" {
@@ -368,16 +512,25 @@ func (h *DomainHandler) buildNotifyConfig(uid any) *notify.Config {
 		if cfg.ThresholdDays <= 0 {
 			cfg.ThresholdDays = h.cfg.NotifyThreshold
 		}
+		if s.EmailConfigEnc != "" {
+			if emailCfg, derr := decryptEmailConfig(s.EmailConfigEnc, h.cfg.EncryptionKey); derr == nil {
+				applyEmailConfig(cfg, emailCfg)
+			}
+		}
+		applySMTPConfig(cfg, h.cfg)
 		return cfg
 	}
 	// 回退到 env 默认值
-	return &notify.Config{
+	cfg := &notify.Config{
 		Enabled:       h.cfg.NotifyEnabled,
 		Type:          h.cfg.NotifyType,
 		WebhookURL:    h.cfg.NotifyWebhookURL,
 		ChatID:        h.cfg.NotifyChatID,
+		EmailTo:       h.cfg.NotifyChatID,
 		ThresholdDays: h.cfg.NotifyThreshold,
 	}
+	applySMTPConfig(cfg, h.cfg)
+	return cfg
 }
 
 // getThreshold 返回当前用户的临期提醒阈值（天），优先数据库设置，回退 env。
@@ -404,10 +557,16 @@ func (h *DomainHandler) currentSyncIntervalMin() int {
 	return 720
 }
 
-// notifyExpiring 找出剩余天数 <= 阈值且未近期提醒过的域名，发送 Webhook 提醒并去重。
+// notifyExpiring 找出剩余天数 <= 阈值且未近期提醒过的域名/证书，发送提醒并去重。
 func (h *DomainHandler) notifyExpiring(uid any) {
 	cfg := h.buildNotifyConfig(uid)
-	if cfg == nil || !cfg.Enabled || cfg.WebhookURL == "" {
+	if cfg == nil || !cfg.Enabled {
+		return
+	}
+	if cfg.Type != "email" && cfg.WebhookURL == "" {
+		return
+	}
+	if cfg.Type == "email" && cfg.EmailTo == "" {
 		return
 	}
 	if cfg.ThresholdDays <= 0 {
@@ -416,26 +575,43 @@ func (h *DomainHandler) notifyExpiring(uid any) {
 	repeat := 7 * 24 * time.Hour // 同一域名最多每 7 天提醒一次
 
 	var domains []model.Domain
-	h.db.Where("user_id = ? AND expire_at IS NOT NULL", uid).Find(&domains)
+	h.db.Where("user_id = ? AND (expire_at IS NOT NULL OR ssl_expire_at IS NOT NULL)", uid).Find(&domains)
 	now := time.Now()
 	var lines []string
 	notified := make([]uint, 0, len(domains))
 	for _, d := range domains {
-		days := int(d.ExpireAt.Sub(now).Hours() / 24)
-		if days > cfg.ThresholdDays {
-			continue
-		}
 		if d.LastNotifiedAt != nil && now.Sub(*d.LastNotifiedAt) < repeat {
 			continue
 		}
-		lines = append(lines, fmt.Sprintf("- %s 将于 %s 到期（剩 %d 天，注册商：%s）",
-			d.Domain, d.ExpireAt.Format("2006-01-02"), days, d.Registrar))
-		notified = append(notified, d.ID)
+		added := false
+		if d.ExpireAt != nil {
+			days := int(d.ExpireAt.Sub(now).Hours() / 24)
+			if days <= cfg.ThresholdDays {
+				lines = append(lines, fmt.Sprintf("- %s 将于 %s 到期（剩 %d 天，注册商：%s）",
+					d.Domain, d.ExpireAt.Format("2006-01-02"), days, d.Registrar))
+				added = true
+			}
+		}
+		if d.SSLExpireAt != nil && d.SSLError == "" {
+			days := int(d.SSLExpireAt.Sub(now).Hours() / 24)
+			if days <= cfg.ThresholdDays {
+				issuer := d.SSLIssuer
+				if issuer == "" {
+					issuer = "未知"
+				}
+				lines = append(lines, fmt.Sprintf("- [SSL] %s 证书将于 %s 到期（剩 %d 天，签发者：%s）",
+					d.Domain, d.SSLExpireAt.Format("2006-01-02"), days, issuer))
+				added = true
+			}
+		}
+		if added {
+			notified = append(notified, d.ID)
+		}
 	}
 	if len(lines) == 0 {
 		return
 	}
-	if err := notify.Send(*cfg, "🔔 域名临期提醒", lines); err != nil {
+	if err := notify.Send(*cfg, "🔔 域名/证书临期提醒", lines); err != nil {
 		log.Printf("[notify] send failed: %v", err)
 		return
 	}
@@ -473,6 +649,12 @@ func (h *DomainHandler) runSyncForAll(ctx context.Context) {
 		total, success, failed, _ := h.enrichAll(syncCtx, u.ID)
 		cancel()
 		log.Printf("[sync] user=%d total=%d success=%d failed=%d", u.ID, total, success, failed)
+
+		sslCtx, cancelSSL := context.WithTimeout(ctx, 2*time.Minute)
+		sslTotal, sslSuccess, sslFailed, _ := h.checkAllSSL(sslCtx, u.ID)
+		cancelSSL()
+		log.Printf("[ssl] user=%d total=%d success=%d failed=%d", u.ID, sslTotal, sslSuccess, sslFailed)
+
 		h.notifyExpiring(u.ID)
 	}
 }
@@ -486,7 +668,7 @@ func (h *DomainHandler) Stats(c *gin.Context) {
 
 	threshold := h.getThreshold(uid)
 	now := time.Now()
-	var total, expiringSoon, expired int
+	var total, expiringSoon, expired, sslExpiringSoon, sslExpired int
 	byAccCount := make(map[uint]int)
 	nameMap := make(map[uint]string)
 	expiringList := make([]gin.H, 0)
@@ -494,22 +676,29 @@ func (h *DomainHandler) Stats(c *gin.Context) {
 		total++
 		byAccCount[d.AccountID]++
 		nameMap[d.AccountID] = d.AccountName
-		if d.ExpireAt == nil {
-			continue
+		if d.ExpireAt != nil {
+			days := int(d.ExpireAt.Sub(now).Hours() / 24)
+			if days < 0 {
+				expired++
+			} else if days <= threshold {
+				expiringSoon++
+				expiringList = append(expiringList, gin.H{
+					"domain":       d.Domain,
+					"expire_at":    d.ExpireAt,
+					"days_left":    days,
+					"registrar":    d.Registrar,
+					"status":       d.Status,
+					"account_name": d.AccountName,
+				})
+			}
 		}
-		days := int(d.ExpireAt.Sub(now).Hours() / 24)
-		if days < 0 {
-			expired++
-		} else if days <= threshold {
-			expiringSoon++
-			expiringList = append(expiringList, gin.H{
-				"domain":       d.Domain,
-				"expire_at":    d.ExpireAt,
-				"days_left":    days,
-				"registrar":    d.Registrar,
-				"status":       d.Status,
-				"account_name": d.AccountName,
-			})
+		if d.SSLExpireAt != nil && d.SSLError == "" {
+			days := int(d.SSLExpireAt.Sub(now).Hours() / 24)
+			if days < 0 {
+				sslExpired++
+			} else if days <= threshold {
+				sslExpiringSoon++
+			}
 		}
 	}
 	sort.Slice(expiringList, func(i, j int) bool {
@@ -532,14 +721,16 @@ func (h *DomainHandler) Stats(c *gin.Context) {
 	})
 
 	c.JSON(http.StatusOK, gin.H{"code": 0, "message": "ok", "data": gin.H{
-		"total_domains":  total,
-		"expiring_soon":  expiringSoon,
-		"expired":        expired,
-		"accounts":       accounts,
-		"threshold_days": threshold,
-		"by_account":     byAccount,
-		"expiring_list":  expiringList,
-		"errors":         errs,
+		"total_domains":     total,
+		"expiring_soon":     expiringSoon,
+		"expired":           expired,
+		"ssl_expiring_soon": sslExpiringSoon,
+		"ssl_expired":       sslExpired,
+		"accounts":          accounts,
+		"threshold_days":    threshold,
+		"by_account":        byAccount,
+		"expiring_list":     expiringList,
+		"errors":            errs,
 	}})
 }
 
@@ -622,6 +813,8 @@ func (h *DomainHandler) SetWhois(c *gin.Context) {
 		"expire_at":    req.ExpireAt,
 		"status":       req.Status,
 		"whois_manual": true,
+		"sync_status":  "manual",
+		"sync_error":   "",
 		"last_check":   time.Now(),
 	}).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "save whois failed: " + err.Error()})
@@ -640,7 +833,11 @@ func (h *DomainHandler) ClearWhois(c *gin.Context) {
 	}
 	res := h.db.Model(&model.Domain{}).
 		Where("user_id = ? AND domain = ? AND dns_account_id = ?", uid, req.Domain, req.DnsAccountID).
-		Update("whois_manual", false)
+		Updates(map[string]any{
+			"whois_manual": false,
+			"sync_status":  "",
+			"sync_error":   "",
+		})
 	if res.Error != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "update whois failed: " + res.Error.Error()})
 		return

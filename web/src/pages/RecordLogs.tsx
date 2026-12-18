@@ -1,9 +1,11 @@
-import { useEffect, useState } from "react";
-import { App, Button, Card, Table, Tag } from "antd";
+import { useEffect, useMemo, useState } from "react";
+import { App, Button, Card, Input, Select, Space, Table, Tag } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { listRecordLogs } from "@/api/domain";
+import { downloadCsv } from "@/lib/csv";
 import { errorMessage } from "@/lib/http";
 import type { RecordLog } from "@/types/api";
+import dayjs from "dayjs";
 
 function actionType(action: string): "success" | "warning" | "error" {
   if (action === "create") return "success";
@@ -21,6 +23,8 @@ export default function RecordLogs() {
   const { message } = App.useApp();
   const [logs, setLogs] = useState<RecordLog[]>([]);
   const [loading, setLoading] = useState(false);
+  const [keyword, setKeyword] = useState("");
+  const [actionFilter, setActionFilter] = useState<string | undefined>();
 
   async function load() {
     setLoading(true);
@@ -37,6 +41,44 @@ export default function RecordLogs() {
   useEffect(() => {
     void load();
   }, []);
+
+  const filteredLogs = useMemo(() => {
+    const needle = keyword.trim().toLowerCase();
+    return logs.filter(log => {
+      if (actionFilter && log.action !== actionFilter) return false;
+      if (!needle) return true;
+      return [
+        log.account_name,
+        log.zone,
+        log.action,
+        actionLabel(log.action),
+        log.record_type,
+        log.record_name,
+        log.content_before,
+        log.content_after
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(needle);
+    });
+  }, [logs, keyword, actionFilter]);
+
+  function exportCsv() {
+    downloadCsv<RecordLog>(
+      `record-logs-${dayjs().format("YYYYMMDD-HHmm")}.csv`,
+      [
+        { title: "时间", value: log => log.created_at?.replace("T", " ").slice(0, 19) },
+        { title: "DNS 账户", value: log => log.account_name },
+        { title: "域名", value: log => log.zone },
+        { title: "操作", value: log => actionLabel(log.action) },
+        { title: "类型", value: log => log.record_type },
+        { title: "记录名", value: log => log.record_name },
+        { title: "变更前", value: log => log.content_before },
+        { title: "变更后", value: log => log.content_after }
+      ],
+      filteredLogs
+    );
+  }
 
   const columns: ColumnsType<RecordLog> = [
     {
@@ -77,19 +119,47 @@ export default function RecordLogs() {
     <Card>
       <div className="toolbar">
         <span style={{ fontSize: 18, fontWeight: 600 }}>解析记录变更日志</span>
-        <Button loading={loading} onClick={() => void load()}>
-          刷新
-        </Button>
+        <Space wrap>
+          <Input.Search
+            allowClear
+            placeholder="搜索账户 / 域名 / 记录 / 内容"
+            style={{ width: 260 }}
+            value={keyword}
+            onChange={event => setKeyword(event.target.value)}
+          />
+          <Select
+            allowClear
+            placeholder="全部操作"
+            style={{ width: 130 }}
+            value={actionFilter}
+            onChange={value => setActionFilter(value)}
+            options={[
+              { value: "create", label: "新增" },
+              { value: "update", label: "修改" },
+              { value: "delete", label: "删除" }
+            ]}
+          />
+          <span className="text-muted">共 {filteredLogs.length} 条</span>
+          <Button onClick={exportCsv}>导出 CSV</Button>
+          <Button loading={loading} onClick={() => void load()}>
+            刷新
+          </Button>
+        </Space>
       </div>
       <Table
         rowKey="id"
         loading={loading}
         columns={columns}
-        dataSource={logs}
+        dataSource={filteredLogs}
         bordered
         size="middle"
         scroll={{ x: 1200 }}
-        locale={{ emptyText: "暂无变更记录" }}
+        pagination={{
+          pageSize: 10,
+          showSizeChanger: true,
+          showTotal: total => `共 ${total} 条`
+        }}
+        locale={{ emptyText: "没有匹配的变更记录" }}
       />
     </Card>
   );

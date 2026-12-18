@@ -1,14 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { App, Button, Card, DatePicker, Form, Input, Modal, Alert, Space, Table, Tag, Tooltip } from "antd";
+import { App, Button, Card, DatePicker, Form, Input, Modal, Alert, Select, Space, Table, Tag, Tooltip } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import dayjs, { type Dayjs } from "dayjs";
 import {
+  checkSsl,
   clearDomainWhois,
   enrichWhois,
   listDiscoveredDomains,
   setDomainWhois
 } from "@/api/domain";
+import { downloadCsv } from "@/lib/csv";
 import { errorMessage } from "@/lib/http";
 import { registrarRenewal } from "@/lib/registrar";
 import type { DiscoveredDomain } from "@/types/api";
@@ -52,6 +54,8 @@ interface ManualValues {
   status?: string;
 }
 
+type ExpiryFilter = "all" | "expired" | "soon30" | "soon90" | "unqueried";
+
 export default function Domains() {
   const { message, modal } = App.useApp();
   const navigate = useNavigate();
@@ -59,6 +63,10 @@ export default function Domains() {
   const [errors, setErrors] = useState<Array<{ account?: string; error?: string }>>([]);
   const [loading, setLoading] = useState(false);
   const [enriching, setEnriching] = useState(false);
+  const [checkingSsl, setCheckingSsl] = useState(false);
+  const [keyword, setKeyword] = useState("");
+  const [accountFilter, setAccountFilter] = useState<number | undefined>();
+  const [expiryFilter, setExpiryFilter] = useState<ExpiryFilter>("all");
   const lastRefresh = useRef(0);
   const [manualOpen, setManualOpen] = useState(false);
   const [manualSaving, setManualSaving] = useState(false);
@@ -99,6 +107,89 @@ export default function Domains() {
     } finally {
       setEnriching(false);
     }
+  }
+
+  async function checkCertificates() {
+    setCheckingSsl(true);
+    try {
+      const result = await checkSsl();
+      const summary = `证书检查完成：成功 ${result.data.success} / 失败 ${result.data.failed}`;
+      if (result.data.failed > 0) {
+        message.warning(summary);
+      } else {
+        message.success(summary);
+      }
+      await load();
+    } catch (error) {
+      message.error(errorMessage(error));
+    } finally {
+      setCheckingSsl(false);
+    }
+  }
+
+  const accountOptions = useMemo(() => {
+    const names = new Map<number, string>();
+    for (const row of list) {
+      names.set(row.account_id, row.account_name);
+    }
+    return Array.from(names, ([value, label]) => ({ value, label }));
+  }, [list]);
+
+  const filteredList = useMemo(() => {
+    const needle = keyword.trim().toLowerCase();
+    return list.filter(row => {
+      if (accountFilter !== undefined && row.account_id !== accountFilter) {
+        return false;
+      }
+      if (needle) {
+        const haystack = [
+          row.domain,
+          row.registrar,
+          row.account_name,
+          row.account_type,
+          row.status,
+          row.ssl_issuer
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(needle)) return false;
+      }
+      if (!row.expire_at) {
+        return expiryFilter === "all" || expiryFilter === "unqueried";
+      }
+      const days = daysUntil(row.expire_at);
+      if (expiryFilter === "expired") return days < 0;
+      if (expiryFilter === "soon30") return days >= 0 && days <= 30;
+      if (expiryFilter === "soon90") return days >= 0 && days <= 90;
+      if (expiryFilter === "unqueried") return false;
+      return true;
+    });
+  }, [list, keyword, accountFilter, expiryFilter]);
+
+  function exportCsv() {
+    downloadCsv<DiscoveredDomain>(
+      `domains-${dayjs().format("YYYYMMDD-HHmm")}.csv`,
+      [
+        { title: "域名", value: row => row.domain },
+        { title: "DNS 账户", value: row => row.account_name },
+        { title: "账户类型", value: row => row.account_type },
+        { title: "Zone ID", value: row => row.zone_id },
+        { title: "注册商", value: row => row.registrar },
+        { title: "到期日", value: row => (row.expire_at ? row.expire_at.slice(0, 10) : "") },
+        { title: "状态", value: row => row.status },
+        { title: "手动钉住", value: row => (row.whois_manual ? "是" : "否") },
+        { title: "隐私保护", value: row => (row.privacy ? "是" : "否") },
+        { title: "同步状态", value: row => row.sync_status },
+        { title: "同步错误", value: row => row.sync_error },
+        { title: "最近检查", value: row => row.last_check?.replace("T", " ").slice(0, 19) },
+        { title: "SSL 到期日", value: row => (row.ssl_expire_at ? row.ssl_expire_at.slice(0, 10) : "") },
+        { title: "SSL 签发者", value: row => row.ssl_issuer },
+        { title: "SSL 最近检查", value: row => row.ssl_checked_at?.replace("T", " ").slice(0, 19) },
+        { title: "SSL 错误", value: row => row.ssl_error }
+      ],
+      filteredList
+    );
   }
 
   function openManual(row: DiscoveredDomain) {
@@ -206,6 +297,34 @@ export default function Domains() {
         )
     },
     {
+      title: "SSL 到期",
+      key: "ssl",
+      width: 190,
+      render: (_value, row) => {
+        if (row.ssl_error) {
+          return (
+            <Tooltip title={row.ssl_error}>
+              <Tag color="red">检查失败</Tag>
+            </Tooltip>
+          );
+        }
+        if (!row.ssl_expire_at) {
+          return <span className="text-muted">未检查</span>;
+        }
+        const checked = row.ssl_checked_at
+          ? row.ssl_checked_at.replace("T", " ").slice(0, 19)
+          : "未知";
+        return (
+          <Tooltip title={`签发者：${row.ssl_issuer || "未知"}；最近检查：${checked}`}>
+            <span style={{ color: expireColor(row.ssl_expire_at), fontWeight: 600 }}>
+              {row.ssl_expire_at.slice(0, 10)}{" "}
+              <span style={{ fontSize: 12 }}>{expireText(row.ssl_expire_at)}</span>
+            </span>
+          </Tooltip>
+        );
+      }
+    },
+    {
       title: "状态",
       dataIndex: "status",
       key: "status",
@@ -274,9 +393,51 @@ export default function Domains() {
       <Card>
         <div className="toolbar">
           <span style={{ fontSize: 18, fontWeight: 600 }}>域名列表</span>
-          <Space>
-            <span className="text-muted">共 {list.length} 个域名</span>
-            <Button loading={enriching} onClick={() => void enrich()}>
+          <Space wrap>
+            <Input.Search
+              allowClear
+              placeholder="搜索域名 / 注册商 / 账户"
+              style={{ width: 240 }}
+              value={keyword}
+              onChange={event => setKeyword(event.target.value)}
+            />
+            <Select
+              allowClear
+              placeholder="全部账户"
+              style={{ width: 180 }}
+              value={accountFilter}
+              onChange={value => setAccountFilter(value)}
+              options={accountOptions}
+            />
+            <Select
+              style={{ width: 140 }}
+              value={expiryFilter}
+              onChange={value => setExpiryFilter(value as ExpiryFilter)}
+              options={[
+                { value: "all", label: "全部到期状态" },
+                { value: "expired", label: "已过期" },
+                { value: "soon30", label: "30 天内" },
+                { value: "soon90", label: "90 天内" },
+                { value: "unqueried", label: "未查询" }
+              ]}
+            />
+            <span className="text-muted">
+              共 {filteredList.length} 个域名
+              {filteredList.length !== list.length ? `（总计 ${list.length}）` : ""}
+            </span>
+            <Button onClick={exportCsv}>导出 CSV</Button>
+            <Button
+              loading={checkingSsl}
+              disabled={enriching}
+              onClick={() => void checkCertificates()}
+            >
+              检查证书
+            </Button>
+            <Button
+              loading={enriching}
+              disabled={checkingSsl}
+              onClick={() => void enrich()}
+            >
               刷新到期信息
             </Button>
             <Button type="primary" loading={loading} onClick={() => void load(true)}>
@@ -297,10 +458,15 @@ export default function Domains() {
           rowKey={row => `${row.domain}|${row.account_id}`}
           loading={loading}
           columns={columns}
-          dataSource={list}
+          dataSource={filteredList}
           bordered
-          scroll={{ x: 1300 }}
-          locale={{ emptyText: "暂无域名，请先在「DNS 账户」添加账户并测试通过" }}
+          scroll={{ x: 1500 }}
+          pagination={{
+            pageSize: 10,
+            showSizeChanger: true,
+            showTotal: total => `共 ${total} 条`
+          }}
+          locale={{ emptyText: "没有匹配的域名" }}
         />
       </Card>
 

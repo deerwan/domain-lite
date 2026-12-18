@@ -13,7 +13,8 @@ import (
 )
 
 // New 构建 Gin 引擎并注册路由。
-func New(cfg *config.Config, db *gorm.DB, setupToken string) *gin.Engine {
+// domainH 由调用方创建并共享给调度器，保证手动同步与定时同步使用同一把锁。
+func New(cfg *config.Config, db *gorm.DB, setupToken string, domainH *handler.DomainHandler) *gin.Engine {
 	r := gin.Default()
 	r.Use(middleware.SecurityHeaders())
 	r.GET("/healthz", func(c *gin.Context) {
@@ -46,6 +47,7 @@ func New(cfg *config.Config, db *gorm.DB, setupToken string) *gin.Engine {
 		dnsH := handler.NewDnsHandler(cfg, db)
 		authed.GET("/dns-accounts/:id/zones", dnsH.ListZones)
 		authed.GET("/dns-accounts/:id/zones/:zone/records", dnsH.ListRecords)
+		authed.POST("/dns-accounts/:id/zones/:zone/records/preview", dnsH.PreviewRecord)
 		authed.POST("/dns-accounts/:id/zones/:zone/records", dnsH.CreateRecord)
 		authed.PUT("/dns-accounts/:id/zones/:zone/records/:record", dnsH.UpdateRecord)
 		authed.DELETE("/dns-accounts/:id/zones/:zone/records/:record", dnsH.DeleteRecord)
@@ -53,7 +55,6 @@ func New(cfg *config.Config, db *gorm.DB, setupToken string) *gin.Engine {
 		// 解析记录变更审计日志（全账户）
 		authed.GET("/record-logs", dnsH.ListLogs)
 
-		domainH := handler.NewDomainHandler(cfg, db)
 		authed.GET("/domains", domainH.List)
 		authed.POST("/domains", domainH.Create)
 		authed.DELETE("/domains/:id", domainH.Delete)
@@ -63,6 +64,8 @@ func New(cfg *config.Config, db *gorm.DB, setupToken string) *gin.Engine {
 		authed.GET("/stats", domainH.Stats)
 		// 对所有已识别域名查询 WHOIS，填充注册商/到期日/状态
 		authed.POST("/domains/enrich-whois", domainH.EnrichWHOIS)
+		// 对所有已识别域名执行只读 TLS 证书检查
+		authed.POST("/domains/check-ssl", domainH.CheckSSL)
 		// 手动设置/清除某域名的 WHOIS 信息（识别不到时兜底，钉住后不被自动同步覆盖）
 		authed.PUT("/domains/whois", domainH.SetWhois)
 		authed.DELETE("/domains/whois", domainH.ClearWhois)

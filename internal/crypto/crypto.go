@@ -71,20 +71,3 @@ func Decrypt(enc, secret string) (string, error) {
 	}
 	return string(plain), nil
 }
-
-// DecryptWithLegacy supports the previous release, which encrypted values
-// directly with SHA-256(master key). The boolean reports use of that format.
-func DecryptWithLegacy(enc, encryptionKey, legacyMasterKey string) (string, bool, error) {
-	plain, err := Decrypt(enc, encryptionKey)
-	if err == nil {
-		return plain, false, nil
-	}
-	if legacyMasterKey == "" || legacyMasterKey == encryptionKey {
-		return "", false, err
-	}
-	legacyPlain, legacyErr := Decrypt(enc, legacyMasterKey)
-	if legacyErr != nil {
-		return "", false, err
-	}
-	return legacyPlain, true, nil
-}

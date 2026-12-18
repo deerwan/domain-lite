@@ -38,6 +38,11 @@ export interface DiscoveredDomain {
   sync_status?: string;
   sync_error?: string;
   last_check?: string;
+  ssl_expire_at?: string;
+  ssl_issuer?: string;
+  ssl_subject?: string;
+  ssl_checked_at?: string;
+  ssl_error?: string;
 }
 
 export interface EnrichResult {
@@ -62,6 +67,20 @@ export interface DnsRecord {
   proxied?: boolean;
 }
 
+export interface RecordChange {
+  field: string;
+  before?: string | number | boolean | null;
+  after?: string | number | boolean | null;
+}
+
+export interface RecordPreview {
+  action: string;
+  before?: DnsRecord | null;
+  after?: DnsRecord | null;
+  changes: RecordChange[];
+  warnings: string[];
+}
+
 export interface NotifySettings {
   enabled: boolean;
   type: string;
@@ -70,6 +89,12 @@ export interface NotifySettings {
   sync_interval_min: number;
   has_webhook: boolean;
   webhook_masked: string;
+  email_host: string;
+  email_port: number;
+  email_username: string;
+  email_from: string;
+  email_tls: string;
+  has_email_password: boolean;
 }
 
 export interface ExpiringItem {
@@ -85,6 +110,8 @@ export interface StatsResult {
   total_domains: number;
   expiring_soon: number;
   expired: number;
+  ssl_expiring_soon: number;
+  ssl_expired: number;
   accounts: number;
   threshold_days: number;
   by_account: Array<{ account_id: number; account_name: string; count: number }>;

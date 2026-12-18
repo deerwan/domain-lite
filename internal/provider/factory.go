@@ -16,7 +16,7 @@ func New(cfg *config.Config, acc *model.DnsAccount) (DnsProvider, error) {
 	if err != nil {
 		return nil, fmt.Errorf("decrypt secret: %w", err)
 	}
-	accessKey := acc.AccessKey
+	accessKey := ""
 	if acc.AccessKeyEnc != "" {
 		accessKey, err = crypto.Decrypt(acc.AccessKeyEnc, cfg.EncryptionKey)
 		if err != nil {

@@ -37,19 +37,25 @@ func Handler() gin.HandlerFunc {
 
 	fileServer := http.FileServer(http.FS(sub))
 	return func(c *gin.Context) {
-		path := c.Request.URL.Path
-		if strings.HasPrefix(path, "/api") {
+		requestPath := c.Request.URL.Path
+		if strings.HasPrefix(requestPath, "/api") {
 			c.Status(http.StatusNotFound)
 			return
 		}
 		// 直接请求 /、/index.html，或未知前端路由：一律返回 index.html（SPA 入口）。
 		// 直接读取字节返回，彻底绕开 http.FileServer 在嵌入式 dirFS 上把根目录当目录做的 301 跳转。
-		if path == "/" || path == "/index.html" {
+		if requestPath == "/" || requestPath == "/index.html" {
 			serveIndex(c, sub)
 			return
 		}
-		f, openErr := sub.Open(strings.TrimPrefix(path, "/"))
+		f, openErr := sub.Open(strings.TrimPrefix(requestPath, "/"))
 		if openErr != nil {
+			// 缺失的静态资源必须返回 404；回退 index.html 会让浏览器拿到 text/html
+			// 并导致升级后旧哈希资源请求出现空白页/模块加载错误。
+			if strings.HasPrefix(requestPath, "/assets/") || hasFileExtension(requestPath) {
+				c.Status(http.StatusNotFound)
+				return
+			}
 			serveIndex(c, sub)
 			return
 		}
@@ -59,8 +65,25 @@ func Handler() gin.HandlerFunc {
 			return
 		}
 		f.Close()
+		setStaticCache(c, requestPath)
 		fileServer.ServeHTTP(c.Writer, c.Request)
 	}
+}
+
+func setStaticCache(c *gin.Context, requestPath string) {
+	if strings.HasPrefix(requestPath, "/assets/") {
+		c.Header("Cache-Control", "public, max-age=31536000, immutable")
+		return
+	}
+	c.Header("Cache-Control", "public, max-age=86400")
+}
+
+func hasFileExtension(requestPath string) bool {
+	segment := requestPath
+	if i := strings.LastIndex(segment, "/"); i >= 0 {
+		segment = segment[i+1:]
+	}
+	return strings.Contains(segment, ".")
 }
 
 // serveIndex 读取并返回 index.html 字节（SPA 入口），避免任何目录 301 跳转。
@@ -70,6 +93,10 @@ func serveIndex(c *gin.Context, sub fs.FS) {
 		c.Status(http.StatusInternalServerError)
 		return
 	}
+	// index.html 引用带哈希的构建产物，必须每次回源校验，避免升级后仍加载旧资源。
+	c.Header("Cache-Control", "no-cache, no-store, must-revalidate")
+	c.Header("Pragma", "no-cache")
+	c.Header("Expires", "0")
 	c.Data(http.StatusOK, "text/html; charset=utf-8", data)
 }
 
@@ -80,6 +107,7 @@ func notBuiltHandler() gin.HandlerFunc {
 			c.Status(http.StatusNotFound)
 			return
 		}
+		c.Header("Cache-Control", "no-store")
 		c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(frontendNotBuiltHTML))
 	}
 }

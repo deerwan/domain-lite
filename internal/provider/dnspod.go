@@ -61,59 +61,82 @@ func (p *dnspodProvider) post(ctx context.Context, action string, form url.Value
 }
 
 func (p *dnspodProvider) ListZones(ctx context.Context) ([]Zone, error) {
-	body, err := p.post(ctx, "Domain.List", url.Values{})
-	if err != nil {
-		return nil, err
-	}
-	var r struct {
-		Domains []struct {
-			ID   json.Number `json:"id"`
-			Name string      `json:"name"`
-		} `json:"domains"`
-	}
-	if err := json.Unmarshal(body, &r); err != nil {
-		return nil, err
-	}
-	out := make([]Zone, 0, len(r.Domains))
-	for _, d := range r.Domains {
-		out = append(out, Zone{ID: d.ID.String(), Name: d.Name})
+	const pageSize = 100
+	out := make([]Zone, 0)
+	for page := 0; page < 1000; page++ {
+		form := url.Values{}
+		form.Set("offset", strconv.Itoa(page*pageSize))
+		form.Set("length", strconv.Itoa(pageSize))
+		body, err := p.post(ctx, "Domain.List", form)
+		if err != nil {
+			return nil, err
+		}
+		var r struct {
+			Info struct {
+				DomainTotal int `json:"domain_total"`
+			} `json:"info"`
+			Domains []struct {
+				ID   json.Number `json:"id"`
+				Name string      `json:"name"`
+			} `json:"domains"`
+		}
+		if err := json.Unmarshal(body, &r); err != nil {
+			return nil, err
+		}
+		for _, d := range r.Domains {
+			out = append(out, Zone{ID: d.ID.String(), Name: d.Name})
+		}
+		if len(r.Domains) < pageSize || len(out) >= r.Info.DomainTotal {
+			break
+		}
 	}
 	return out, nil
 }
 
 func (p *dnspodProvider) ListRecords(ctx context.Context, zoneID string) ([]Record, error) {
-	form := url.Values{}
-	form.Set("domain", zoneID)
-	body, err := p.post(ctx, "Record.List", form)
-	if err != nil {
-		return nil, err
-	}
-	var r struct {
-		Records []struct {
-			ID      json.Number `json:"id"`
-			Name    string      `json:"name"`
-			Type    string      `json:"type"`
-			Value   string      `json:"value"`
-			TTL     json.Number `json:"ttl"`
-			MX      json.Number `json:"mx"`
-			Enabled string      `json:"enabled"`
-		} `json:"records"`
-	}
-	if err := json.Unmarshal(body, &r); err != nil {
-		return nil, err
-	}
-	out := make([]Record, 0, len(r.Records))
-	for _, rec := range r.Records {
-		ttl, _ := rec.TTL.Int64()
-		mx, _ := rec.MX.Int64()
-		out = append(out, Record{
-			ID:       rec.ID.String(),
-			Name:     rec.Name,
-			Type:     rec.Type,
-			Content:  rec.Value,
-			TTL:      int(ttl),
-			Priority: int(mx),
-		})
+	const pageSize = 100
+	out := make([]Record, 0)
+	for page := 0; page < 1000; page++ {
+		form := url.Values{}
+		form.Set("domain", zoneID)
+		form.Set("offset", strconv.Itoa(page*pageSize))
+		form.Set("length", strconv.Itoa(pageSize))
+		body, err := p.post(ctx, "Record.List", form)
+		if err != nil {
+			return nil, err
+		}
+		var r struct {
+			Info struct {
+				RecordTotal int `json:"record_total"`
+			} `json:"info"`
+			Records []struct {
+				ID      json.Number `json:"id"`
+				Name    string      `json:"name"`
+				Type    string      `json:"type"`
+				Value   string      `json:"value"`
+				TTL     json.Number `json:"ttl"`
+				MX      json.Number `json:"mx"`
+				Enabled string      `json:"enabled"`
+			} `json:"records"`
+		}
+		if err := json.Unmarshal(body, &r); err != nil {
+			return nil, err
+		}
+		for _, rec := range r.Records {
+			ttl, _ := rec.TTL.Int64()
+			mx, _ := rec.MX.Int64()
+			out = append(out, Record{
+				ID:       rec.ID.String(),
+				Name:     rec.Name,
+				Type:     rec.Type,
+				Content:  rec.Value,
+				TTL:      int(ttl),
+				Priority: int(mx),
+			})
+		}
+		if len(r.Records) < pageSize || len(out) >= r.Info.RecordTotal {
+			break
+		}
 	}
 	return out, nil
 }

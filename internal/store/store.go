@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"domain-lite/internal/crypto"
 	"domain-lite/internal/model"
@@ -22,16 +23,48 @@ func Init(dbPath string) *gorm.DB {
 			log.Fatalf("create db dir: %v", err)
 		}
 	}
-	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{
+	db, err := gorm.Open(sqlite.Open(withSQLitePragmas(dbPath)), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Warn),
 	})
 	if err != nil {
 		log.Fatalf("open db: %v", err)
 	}
+	// SQLite 同一时刻只允许一个写者。串行化连接可避免后台 WHOIS 并发同步
+	// 与页面写入互相触发 SQLITE_BUSY；WAL + busy_timeout 作为额外兜底。
+	if sqlDB, dberr := db.DB(); dberr == nil {
+		sqlDB.SetMaxOpenConns(1)
+		sqlDB.SetMaxIdleConns(1)
+	}
 	if err := db.AutoMigrate(&model.User{}, &model.DnsAccount{}, &model.Domain{}, &model.NotifySetting{}, &model.DnsRecordLog{}); err != nil {
 		log.Fatalf("migrate: %v", err)
 	}
+	secureDatabaseFile(dbPath)
 	return db
+}
+
+// withSQLitePragmas 为数据库连接追加 WAL 与 busy_timeout，降低并发写入时的锁冲突。
+func withSQLitePragmas(dbPath string) string {
+	if dbPath == "" || dbPath == ":memory:" || strings.Contains(dbPath, "mode=memory") {
+		return dbPath
+	}
+	if strings.Contains(dbPath, "_pragma=") {
+		return dbPath
+	}
+	sep := "?"
+	if strings.Contains(dbPath, "?") {
+		sep = "&"
+	}
+	return dbPath + sep + "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+}
+
+// secureDatabaseFile 将 SQLite 文件权限收紧到仅当前用户可读写，避免密码哈希与密文被同机其他用户读取。
+func secureDatabaseFile(dbPath string) {
+	if dbPath == "" || strings.HasPrefix(dbPath, "file:") || strings.Contains(dbPath, "mode=memory") {
+		return
+	}
+	if err := os.Chmod(dbPath, 0o600); err != nil && !os.IsNotExist(err) {
+		log.Printf("secure database file permissions: %v", err)
+	}
 }
 
 // HasUsers reports whether initial administrator setup has completed.

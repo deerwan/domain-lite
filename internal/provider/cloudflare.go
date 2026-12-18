@@ -37,10 +37,18 @@ func NewCloudflare(token string) DnsProvider {
 }
 
 type cfEnvelope struct {
-	Success  bool            `json:"success"`
-	Errors   []cfError       `json:"errors"`
-	Result   json.RawMessage `json:"result"`
-	Messages []cfError       `json:"messages"`
+	Success    bool            `json:"success"`
+	Errors     []cfError       `json:"errors"`
+	Result     json.RawMessage `json:"result"`
+	Messages   []cfError       `json:"messages"`
+	ResultInfo cfResultInfo    `json:"result_info"`
+}
+
+type cfResultInfo struct {
+	Page       int `json:"page"`
+	TotalPages int `json:"total_pages"`
+	Count      int `json:"count"`
+	TotalCount int `json:"total_count"`
 }
 
 type cfError struct {
@@ -49,32 +57,37 @@ type cfError struct {
 }
 
 func (p *cloudflareProvider) do(ctx context.Context, method, path string, body interface{}) (json.RawMessage, error) {
+	result, _, err := p.doPage(ctx, method, path, body)
+	return result, err
+}
+
+func (p *cloudflareProvider) doPage(ctx context.Context, method, path string, body interface{}) (json.RawMessage, cfResultInfo, error) {
 	var reader io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return nil, err
+			return nil, cfResultInfo{}, err
 		}
 		reader = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, p.base+path, reader)
 	if err != nil {
-		return nil, err
+		return nil, cfResultInfo{}, err
 	}
 	req.Header.Set("Authorization", "Bearer "+p.token)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, cfResultInfo{}, err
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, err
+		return nil, cfResultInfo{}, err
 	}
 	var env cfEnvelope
 	if err := json.Unmarshal(data, &env); err != nil {
-		return nil, fmt.Errorf("cloudflare: bad response: %w", err)
+		return nil, cfResultInfo{}, fmt.Errorf("cloudflare: bad response: %w", err)
 	}
 	if !env.Success {
 		msg := "unknown cloudflare error"
@@ -87,9 +100,9 @@ func (p *cloudflareProvider) do(ctx context.Context, method, path string, body i
 			}
 		}
 		log.Printf("cloudflare API error: path=%s %s", path, msg)
-		return nil, fmt.Errorf("%s", msg)
+		return nil, cfResultInfo{}, fmt.Errorf("%s", msg)
 	}
-	return env.Result, nil
+	return env.Result, env.ResultInfo, nil
 }
 
 type cfZone struct {
@@ -108,33 +121,51 @@ type cfRecord struct {
 }
 
 func (p *cloudflareProvider) ListZones(ctx context.Context) ([]Zone, error) {
-	raw, err := p.do(ctx, "GET", "/zones?per_page=200", nil)
-	if err != nil {
-		return nil, err
-	}
-	var zs []cfZone
-	if err := json.Unmarshal(raw, &zs); err != nil {
-		return nil, err
-	}
-	out := make([]Zone, 0, len(zs))
-	for _, z := range zs {
-		out = append(out, Zone{ID: z.ID, Name: z.Name})
+	const perPage = 50
+	out := make([]Zone, 0)
+	for page := 1; page <= 1000; page++ {
+		raw, info, err := p.doPage(ctx, "GET", fmt.Sprintf("/zones?per_page=%d&page=%d", perPage, page), nil)
+		if err != nil {
+			return nil, err
+		}
+		var zs []cfZone
+		if err := json.Unmarshal(raw, &zs); err != nil {
+			return nil, err
+		}
+		for _, z := range zs {
+			out = append(out, Zone{ID: z.ID, Name: z.Name})
+		}
+		if info.TotalPages > 0 && page >= info.TotalPages {
+			break
+		}
+		if len(zs) < perPage {
+			break
+		}
 	}
 	return out, nil
 }
 
 func (p *cloudflareProvider) ListRecords(ctx context.Context, zoneID string) ([]Record, error) {
-	raw, err := p.do(ctx, "GET", "/zones/"+zoneID+"/dns_records?per_page=200", nil)
-	if err != nil {
-		return nil, err
-	}
-	var rs []cfRecord
-	if err := json.Unmarshal(raw, &rs); err != nil {
-		return nil, err
-	}
-	out := make([]Record, 0, len(rs))
-	for _, r := range rs {
-		out = append(out, Record{ID: r.ID, Name: r.Name, Type: r.Type, Content: r.Content, TTL: r.TTL, Priority: r.Priority, Proxied: r.Proxied})
+	const perPage = 100
+	out := make([]Record, 0)
+	for page := 1; page <= 1000; page++ {
+		raw, info, err := p.doPage(ctx, "GET", fmt.Sprintf("/zones/%s/dns_records?per_page=%d&page=%d", zoneID, perPage, page), nil)
+		if err != nil {
+			return nil, err
+		}
+		var rs []cfRecord
+		if err := json.Unmarshal(raw, &rs); err != nil {
+			return nil, err
+		}
+		for _, r := range rs {
+			out = append(out, Record{ID: r.ID, Name: r.Name, Type: r.Type, Content: r.Content, TTL: r.TTL, Priority: r.Priority, Proxied: r.Proxied})
+		}
+		if info.TotalPages > 0 && page >= info.TotalPages {
+			break
+		}
+		if len(rs) < perPage {
+			break
+		}
 	}
 	return out, nil
 }

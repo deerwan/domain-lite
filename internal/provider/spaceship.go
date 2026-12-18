@@ -44,62 +44,83 @@ type spaceshipRecord struct {
 }
 
 func (p *spaceshipProvider) ListZones(ctx context.Context) ([]Zone, error) {
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, p.base+"/domains?take=100&skip=0", nil)
-	p.auth(req)
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, statusErr("spaceship list domains", resp)
-	}
-	var r struct {
-		Items []struct {
-			Name string `json:"name"`
-		} `json:"items"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
-		return nil, err
-	}
-	out := make([]Zone, 0, len(r.Items))
-	for _, d := range r.Items {
-		out = append(out, Zone{ID: d.Name, Name: d.Name})
+	const pageSize = 100
+	out := make([]Zone, 0)
+	for page := 0; page < 1000; page++ {
+		u := fmt.Sprintf("%s/domains?take=%d&skip=%d", p.base, pageSize, page*pageSize)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		p.auth(req)
+		resp, err := p.client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode != http.StatusOK {
+			err = statusErr("spaceship list domains", resp)
+			resp.Body.Close()
+			return nil, err
+		}
+		var r struct {
+			Items []struct {
+				Name string `json:"name"`
+			} `json:"items"`
+			Total int `json:"total"`
+		}
+		err = json.NewDecoder(resp.Body).Decode(&r)
+		resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range r.Items {
+			out = append(out, Zone{ID: d.Name, Name: d.Name})
+		}
+		if len(r.Items) < pageSize || len(out) >= r.Total {
+			break
+		}
 	}
 	return out, nil
 }
 
 func (p *spaceshipProvider) ListRecords(ctx context.Context, zoneID string) ([]Record, error) {
-	u := fmt.Sprintf("%s/dns/records/%s?take=500&skip=0", p.base, zoneID)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	p.auth(req)
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, statusErr("spaceship list records", resp)
-	}
-	var r struct {
-		Items []spaceshipRecord `json:"items"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
-		return nil, err
-	}
-	out := make([]Record, 0, len(r.Items))
-	for _, it := range r.Items {
-		content := it.Address
-		if content == "" {
-			content = it.Content
+	const pageSize = 500
+	out := make([]Record, 0)
+	for page := 0; page < 1000; page++ {
+		u := fmt.Sprintf("%s/dns/records/%s?take=%d&skip=%d", p.base, zoneID, pageSize, page*pageSize)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		p.auth(req)
+		resp, err := p.client.Do(req)
+		if err != nil {
+			return nil, err
 		}
-		out = append(out, Record{
-			ID:      encodeID(it.Type, it.Name, content),
-			Name:    it.Name,
-			Type:    it.Type,
-			Content: content,
-			TTL:     it.TTL,
-		})
+		if resp.StatusCode != http.StatusOK {
+			err = statusErr("spaceship list records", resp)
+			resp.Body.Close()
+			return nil, err
+		}
+		var r struct {
+			Items []spaceshipRecord `json:"items"`
+			Total int               `json:"total"`
+		}
+		err = json.NewDecoder(resp.Body).Decode(&r)
+		resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		for _, it := range r.Items {
+			content := it.Address
+			if content == "" {
+				content = it.Content
+			}
+			out = append(out, Record{
+				ID:      encodeID(it.Type, it.Name, content),
+				Name:    it.Name,
+				Type:    it.Type,
+				Content: content,
+				TTL:     it.TTL,
+			})
+		}
+		if len(r.Items) < pageSize || len(out) >= r.Total {
+			break
+		}
 	}
 	return out, nil
 }

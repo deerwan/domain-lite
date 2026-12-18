@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -48,23 +49,33 @@ type godaddyRecord struct {
 }
 
 func (p *godaddyProvider) ListZones(ctx context.Context) ([]Zone, error) {
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, p.base+"/domains?statuses=ACTIVE", nil)
-	p.auth(req)
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, statusErr("godaddy list domains", resp)
-	}
-	var ds []godaddyDomain
-	if err := json.NewDecoder(resp.Body).Decode(&ds); err != nil {
-		return nil, err
-	}
-	out := make([]Zone, 0, len(ds))
-	for _, d := range ds {
-		out = append(out, Zone{ID: d.Domain, Name: d.Domain})
+	const pageSize = 100
+	out := make([]Zone, 0)
+	for offset := 0; offset < 100000; offset += pageSize {
+		u := fmt.Sprintf("%s/domains?statuses=ACTIVE&limit=%d&offset=%d", p.base, pageSize, offset)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		p.auth(req)
+		resp, err := p.client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode != http.StatusOK {
+			err = statusErr("godaddy list domains", resp)
+			resp.Body.Close()
+			return nil, err
+		}
+		var ds []godaddyDomain
+		err = json.NewDecoder(resp.Body).Decode(&ds)
+		resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range ds {
+			out = append(out, Zone{ID: d.Domain, Name: d.Domain})
+		}
+		if len(ds) < pageSize {
+			break
+		}
 	}
 	return out, nil
 }
@@ -120,9 +131,12 @@ func godaddyToRecord(r godaddyRecord) Record {
 
 func (p *godaddyProvider) CreateRecord(ctx context.Context, zoneID string, r Record) (string, error) {
 	rec := godaddyRecord{Type: r.Type, Name: r.Name, TTL: ttlOf(r.TTL), Data: splitContent(r.Content)}
+	if strings.EqualFold(r.Type, "MX") {
+		rec.Priority = r.Priority
+	}
 	body, _ := json.Marshal([]godaddyRecord{rec})
-	url := fmt.Sprintf("%s/domains/%s/records", p.base, zoneID)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	endpoint := fmt.Sprintf("%s/domains/%s/records", p.base, zoneID)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	p.auth(req)
 	resp, err := p.client.Do(req)
 	if err != nil {
@@ -135,16 +149,31 @@ func (p *godaddyProvider) CreateRecord(ctx context.Context, zoneID string, r Rec
 	return encodeID(r.Type, r.Name, r.Content), nil
 }
 
-func (p *godaddyProvider) UpdateRecord(ctx context.Context, zoneID string, recordID string, r Record) error {
-	parts := decodeID(recordID)
-	if len(parts) < 2 {
-		return fmt.Errorf("godaddy: 无效的记录 ID")
+// recordsByTypeName 读取某域名下指定 type+name 的全部记录。
+// GoDaddy 的写接口按 type+name 整组生效，必须先读全量再改，否则同名多值记录会被覆盖。
+func (p *godaddyProvider) recordsByTypeName(ctx context.Context, zoneID, typ, name string) ([]godaddyRecord, error) {
+	u := fmt.Sprintf("%s/domains/%s/records/%s/%s", p.base, zoneID, url.PathEscape(typ), url.PathEscape(name))
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	p.auth(req)
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return nil, err
 	}
-	typ, name := parts[0], parts[1]
-	rec := godaddyRecord{Type: r.Type, Name: r.Name, TTL: ttlOf(r.TTL), Data: splitContent(r.Content)}
-	body, _ := json.Marshal(rec)
-	url := fmt.Sprintf("%s/domains/%s/records/%s/%s", p.base, zoneID, typ, name)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPut, url, bytes.NewReader(body))
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, statusErr("godaddy get records", resp)
+	}
+	var recs []godaddyRecord
+	if err := json.NewDecoder(resp.Body).Decode(&recs); err != nil {
+		return nil, err
+	}
+	return recs, nil
+}
+
+func (p *godaddyProvider) putRecords(ctx context.Context, zoneID, typ, name string, recs []godaddyRecord) error {
+	body, _ := json.Marshal(recs)
+	u := fmt.Sprintf("%s/domains/%s/records/%s/%s", p.base, zoneID, url.PathEscape(typ), url.PathEscape(name))
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPut, u, bytes.NewReader(body))
 	p.auth(req)
 	resp, err := p.client.Do(req)
 	if err != nil {
@@ -152,27 +181,87 @@ func (p *godaddyProvider) UpdateRecord(ctx context.Context, zoneID string, recor
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return statusErr("godaddy update record", resp)
+		return statusErr("godaddy update records", resp)
 	}
 	return nil
 }
 
-func (p *godaddyProvider) DeleteRecord(ctx context.Context, zoneID string, recordID string) error {
-	parts := decodeID(recordID)
-	if len(parts) < 2 {
-		return fmt.Errorf("godaddy: 无效的记录 ID")
-	}
-	typ, name := parts[0], parts[1]
-	url := fmt.Sprintf("%s/domains/%s/records/%s/%s", p.base, zoneID, typ, name)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, url, nil)
-	p.auth(req)
-	resp, err := p.client.Do(req)
+func (p *godaddyProvider) removeRecordContent(ctx context.Context, zoneID, typ, name, content string) error {
+	recs, err := p.recordsByTypeName(ctx, zoneID, typ, name)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		return statusErr("godaddy delete record", resp)
+	remaining := make([]godaddyRecord, 0, len(recs))
+	removed := false
+	for _, rec := range recs {
+		if strings.Join(rec.Data, ",") == content {
+			removed = true
+			continue
+		}
+		remaining = append(remaining, rec)
 	}
-	return nil
+	if !removed {
+		return fmt.Errorf("godaddy: 记录不存在")
+	}
+	if len(remaining) == 0 {
+		u := fmt.Sprintf("%s/domains/%s/records/%s/%s", p.base, zoneID, url.PathEscape(typ), url.PathEscape(name))
+		req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, u, nil)
+		p.auth(req)
+		resp, err := p.client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode >= 300 {
+			return statusErr("godaddy delete record", resp)
+		}
+		return nil
+	}
+	return p.putRecords(ctx, zoneID, typ, name, remaining)
+}
+
+func (p *godaddyProvider) UpdateRecord(ctx context.Context, zoneID string, recordID string, r Record) error {
+	parts := decodeID(recordID)
+	if len(parts) < 3 {
+		return fmt.Errorf("godaddy: 无效的记录 ID")
+	}
+	oldType, oldName := parts[0], parts[1]
+	oldContent := strings.Join(parts[2:], "|")
+
+	// type 或 name 发生变化时，先创建新记录再删除旧记录，避免中途失败丢数据。
+	if !strings.EqualFold(r.Type, oldType) || r.Name != oldName {
+		if _, err := p.CreateRecord(ctx, zoneID, r); err != nil {
+			return err
+		}
+		return p.removeRecordContent(ctx, zoneID, oldType, oldName, oldContent)
+	}
+
+	recs, err := p.recordsByTypeName(ctx, zoneID, oldType, oldName)
+	if err != nil {
+		return err
+	}
+	rec := godaddyRecord{Type: r.Type, Name: r.Name, TTL: ttlOf(r.TTL), Data: splitContent(r.Content)}
+	if strings.EqualFold(r.Type, "MX") {
+		rec.Priority = r.Priority
+	}
+	found := false
+	for i := range recs {
+		if strings.Join(recs[i].Data, ",") == oldContent {
+			recs[i] = rec
+			found = true
+			break
+		}
+	}
+	if !found {
+		return fmt.Errorf("godaddy: 记录不存在")
+	}
+	return p.putRecords(ctx, zoneID, oldType, oldName, recs)
+}
+
+func (p *godaddyProvider) DeleteRecord(ctx context.Context, zoneID string, recordID string) error {
+	parts := decodeID(recordID)
+	if len(parts) < 3 {
+		return fmt.Errorf("godaddy: 无效的记录 ID")
+	}
+	return p.removeRecordContent(ctx, zoneID, parts[0], parts[1], strings.Join(parts[2:], "|"))
 }

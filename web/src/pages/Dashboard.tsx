@@ -148,7 +148,7 @@ export default function Dashboard() {
         <Col xs={24} md={14}>
           <Card title="临期域名" loading={loading}>
             <Table
-              rowKey="domain"
+              rowKey={row => `${row.domain}|${row.account_name}`}
               columns={expiringColumns}
               dataSource={stats.expiring_list}
               size="small"

@@ -294,7 +294,7 @@ export default function Domains() {
           />
         )}
         <Table
-          rowKey="domain"
+          rowKey={row => `${row.domain}|${row.account_id}`}
           loading={loading}
           columns={columns}
           dataSource={list}

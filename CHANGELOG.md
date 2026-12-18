@@ -8,6 +8,30 @@ Early releases are documented in [GitHub Releases](https://github.com/deerwan/do
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-18
+
+### Added
+
+- 登录页与初始化页视觉改版，新增主题切换入口
+- 新增界面设置抽屉，可切换浅色、深色与跟随系统主题
+
+### Changed
+
+- 域名列表说明调整为「聚合 DNS 账户域名」，与当前实现保持一致
+- 同步更新项目结构文档与登录页静态资源
+
+### Fixed
+
+- `make build` 拷贝前端产物时生成嵌套 `dist/dist`，导致嵌入的前端无法访问
+- GoDaddy 同名多值记录在更新/删除时被整组覆盖或删除
+- Cloudflare、阿里云、DNSPod、Namecheap、Spaceship、GoDaddy 域名/记录列表未分页，数据量大时静默缺失
+- Namecheap 对 `co.uk`、`com.cn` 等多段 TLD 的域名词缀拆分错误
+- zone 缓存被并发请求原地修改导致的数据竞争与缓存污染
+- SQLite 未启用 WAL/busy_timeout，且部分数据库写入错误被忽略
+- 手动刷新与定时任务可能并发触发全量 WHOIS 同步
+- WHOIS 查询在所有候选层级失败后重复请求一次
+- 前端域名表格 `rowKey` 在域名归属多个账户时冲突
+
 ## [2.3.0] - 2026-12-16
 
 ### Added
@@ -70,7 +94,8 @@ Early releases are documented in [GitHub Releases](https://github.com/deerwan/do
 
 - 升级 `react-router-dom` 至 7.x，修复 ReDoS、开放重定向等 4 个安全漏洞
 
-[Unreleased]: https://github.com/deerwan/domain-lite/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/deerwan/domain-lite/compare/v2.4.0...HEAD
+[2.4.0]: https://github.com/deerwan/domain-lite/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/deerwan/domain-lite/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/deerwan/domain-lite/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/deerwan/domain-lite/compare/v1.0.1...v2.1.0

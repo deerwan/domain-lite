@@ -82,7 +82,10 @@ func (h *NotifySettingHandler) Update(c *gin.Context) {
 	var s model.NotifySetting
 	if err := h.db.Where("user_id = ?", uid).First(&s).Error; err != nil {
 		s = model.NotifySetting{UserID: uid.(uint)}
-		h.db.Create(&s)
+		if err := h.db.Create(&s).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "创建通知设置失败: " + err.Error()})
+			return
+		}
 	}
 
 	updates := map[string]any{
@@ -100,7 +103,10 @@ func (h *NotifySettingHandler) Update(c *gin.Context) {
 		}
 		updates["webhook_url_enc"] = enc
 	}
-	h.db.Model(&s).Updates(updates)
+	if err := h.db.Model(&s).Updates(updates).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "保存通知设置失败: " + err.Error()})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"code": 0, "message": "ok"})
 }
 

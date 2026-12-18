@@ -145,8 +145,12 @@ const (
 var (
 	loginFailsMu     sync.Mutex
 	loginFailCounts  = make(map[string]int)
+	loginFailSeen    = make(map[string]time.Time)
 	loginLockedUntil = make(map[string]time.Time)
 )
+
+// loginMaxTracked 限制按用户名记录的失败次数，避免任意用户名把内存撑大。
+const loginMaxTracked = 4096
 
 func loginCheckLocked(username string) (bool, time.Duration) {
 	loginFailsMu.Lock()
@@ -157,6 +161,7 @@ func loginCheckLocked(username string) (bool, time.Duration) {
 		}
 		delete(loginLockedUntil, username)
 		delete(loginFailCounts, username)
+		delete(loginFailSeen, username)
 	}
 	return false, 0
 }
@@ -164,10 +169,25 @@ func loginCheckLocked(username string) (bool, time.Duration) {
 func loginFail(username string) {
 	loginFailsMu.Lock()
 	defer loginFailsMu.Unlock()
+	now := time.Now()
 	loginFailCounts[username]++
+	loginFailSeen[username] = now
+	if len(loginFailSeen) > loginMaxTracked {
+		for name, seen := range loginFailSeen {
+			if now.Sub(seen) > loginLockWindow {
+				delete(loginFailSeen, name)
+				delete(loginFailCounts, name)
+			}
+		}
+		if len(loginFailSeen) > loginMaxTracked {
+			loginFailSeen = make(map[string]time.Time)
+			loginFailCounts = make(map[string]int)
+		}
+	}
 	if loginFailCounts[username] >= loginMaxFails {
-		loginLockedUntil[username] = time.Now().Add(loginLockWindow)
+		loginLockedUntil[username] = now.Add(loginLockWindow)
 		delete(loginFailCounts, username)
+		delete(loginFailSeen, username)
 	}
 }
 
@@ -175,6 +195,7 @@ func loginSuccess(username string) {
 	loginFailsMu.Lock()
 	defer loginFailsMu.Unlock()
 	delete(loginFailCounts, username)
+	delete(loginFailSeen, username)
 	delete(loginLockedUntil, username)
 }
 

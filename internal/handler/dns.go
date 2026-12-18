@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"log"
 	"net/http"
 	"strconv"
 
@@ -155,7 +156,7 @@ func (h *DnsHandler) recordContent(p provider.DnsProvider, c *gin.Context, zone,
 func (h *DnsHandler) logChange(c *gin.Context, accountID, zone, action, recType, recName, before, after string) {
 	uid, _ := c.Get("uid")
 	aid, _ := strconv.ParseUint(accountID, 10, 64)
-	h.db.Create(&model.DnsRecordLog{
+	if err := h.db.Create(&model.DnsRecordLog{
 		UserID:        uid.(uint),
 		DnsAccountID:  uint(aid),
 		Zone:          zone,
@@ -164,7 +165,9 @@ func (h *DnsHandler) logChange(c *gin.Context, accountID, zone, action, recType,
 		RecordName:    recName,
 		ContentBefore: before,
 		ContentAfter:  after,
-	})
+	}).Error; err != nil {
+		log.Printf("[audit] save record log failed: account=%d zone=%s action=%s: %v", aid, zone, action, err)
+	}
 }
 
 // ListLogs GET /record-logs 或 /dns-accounts/:id/zones/:zone/records/logs

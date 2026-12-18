@@ -42,23 +42,29 @@ var (
 func Lookup(ctx context.Context, domain string) (*Info, error) {
 	labels := strings.Split(domain, ".")
 	var lastErr error
+	var partial *Info
 	// i=0 为完整域名，逐步缩短到至少保留 2 段(注册域)。
 	for i := 0; i < len(labels)-1; i++ {
 		cand := strings.Join(labels[i:], ".")
 		info, werr := attempt(ctx, cand)
-		if info != nil && info.ExpireAt != nil {
-			return info, nil
+		if info != nil {
+			if partial == nil {
+				partial = info
+			}
+			if info.ExpireAt != nil {
+				return info, nil
+			}
 		}
 		if werr != nil {
 			lastErr = werr
 		}
 	}
+	// 所有层级均无到期日：复用已查询到的部分结果(可能含注册商)，不重复请求。
+	if partial != nil {
+		return partial, nil
+	}
 	if lastErr != nil {
 		return nil, lastErr
-	}
-	// 所有层级均无到期日：用首次尝试的部分结果(可能含注册商)返回，不报错。
-	if info, _ := attempt(ctx, domain); info != nil {
-		return info, nil
 	}
 	return nil, fmt.Errorf("whois: no data for %s", domain)
 }

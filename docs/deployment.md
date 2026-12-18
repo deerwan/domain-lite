@@ -39,7 +39,7 @@ docker compose exec domain-lite domain-lite reset-password
 
 ## 发布
 
-发布 GitHub Release 时会触发 `.github/workflows/docker-publish.yml`，构建并推送 Docker 镜像。当前版本：`v2.3.0`。
+发布 GitHub Release 时会触发 `.github/workflows/docker-publish.yml`，构建并推送 Docker 镜像。当前版本：`v2.4.0`。
 
 镜像支持 `linux/amd64`、`linux/arm64`、`linux/arm/v7`。
 

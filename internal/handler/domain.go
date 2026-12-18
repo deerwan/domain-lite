@@ -25,6 +25,9 @@ import (
 type DomainHandler struct {
 	cfg *config.Config
 	db  *gorm.DB
+	// syncMu 保证同一时间只有一个全量 WHOIS 同步在运行，
+	// 避免手动刷新与定时任务叠加触发服务商/注册局限流。
+	syncMu sync.Mutex
 }
 
 func NewDomainHandler(cfg *config.Config, db *gorm.DB) *DomainHandler {
@@ -129,7 +132,10 @@ func (h *DomainHandler) collectZonesCached(ctx context.Context, uid any, force b
 	if !force {
 		zoneCacheMu.Lock()
 		if e, ok := zoneCache[uid]; ok && time.Now().Before(e.expire) {
-			data, errs := e.data, e.errs
+			// 返回副本：调用方(attachCache)会写入 WHOIS 字段，
+			// 直接返回缓存切片会与并发请求产生数据竞争并污染缓存。
+			data := append([]DiscoveredDomain(nil), e.data...)
+			errs := e.errs
 			zoneCacheMu.Unlock()
 			return data, errs
 		}
@@ -137,7 +143,11 @@ func (h *DomainHandler) collectZonesCached(ctx context.Context, uid any, force b
 	}
 	data, errs := h.collectZones(ctx, uid)
 	zoneCacheMu.Lock()
-	zoneCache[uid] = zoneCacheEntry{data: data, errs: errs, expire: time.Now().Add(zoneCacheTTL)}
+	zoneCache[uid] = zoneCacheEntry{
+		data:   append([]DiscoveredDomain(nil), data...),
+		errs:   errs,
+		expire: time.Now().Add(zoneCacheTTL),
+	}
 	zoneCacheMu.Unlock()
 	return data, errs
 }
@@ -184,6 +194,11 @@ func (h *DomainHandler) Discover(c *gin.Context) {
 // EnrichWHOIS 对所有已识别域名查询 WHOIS，填充注册商/到期日/状态，并触发临期提醒。
 func (h *DomainHandler) EnrichWHOIS(c *gin.Context) {
 	uid, _ := c.Get("uid")
+	if !h.syncMu.TryLock() {
+		c.JSON(http.StatusConflict, gin.H{"code": 409, "message": "WHOIS 同步正在进行中，请稍后再试"})
+		return
+	}
+	defer h.syncMu.Unlock()
 	// 使用独立于 HTTP 请求的 context：即便前端因超时报错提前断开，
 	// 后端批量 WHOIS 仍会跑完并落库，避免刷新不完全。整体仍受 90s 上限约束。
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
@@ -250,14 +265,19 @@ func (h *DomainHandler) enrichAll(ctx context.Context, uid any) (total, success,
 				}
 				d.DnsAccountID = j.accountID
 				d.Domain = j.domain
-				h.db.Where("user_id = ? AND domain = ? AND dns_account_id = ?", uid, j.domain, j.accountID).
-					FirstOrCreate(&d)
-				h.db.Model(&d).Updates(map[string]any{
+				if dbErr := h.db.Where("user_id = ? AND domain = ? AND dns_account_id = ?", uid, j.domain, j.accountID).
+					FirstOrCreate(&d).Error; dbErr != nil {
+					failedList = append(failedList, j.domain+": 保存失败: "+dbErr.Error())
+					return
+				}
+				if dbErr := h.db.Model(&d).Updates(map[string]any{
 					"zone_id":     j.zoneID,
 					"last_check":  time.Now(),
 					"sync_status": "failed",
 					"sync_error":  err.Error(),
-				})
+				}).Error; dbErr != nil {
+					failedList = append(failedList, j.domain+": 保存失败: "+dbErr.Error())
+				}
 				return
 			}
 			var d model.Domain
@@ -268,16 +288,24 @@ func (h *DomainHandler) enrichAll(ctx context.Context, uid any) (total, success,
 			}
 			d.DnsAccountID = j.accountID
 			d.Domain = j.domain
-			h.db.Where("user_id = ? AND domain = ? AND dns_account_id = ?", uid, j.domain, j.accountID).
-				FirstOrCreate(&d)
+			if dbErr := h.db.Where("user_id = ? AND domain = ? AND dns_account_id = ?", uid, j.domain, j.accountID).
+				FirstOrCreate(&d).Error; dbErr != nil {
+				failed++
+				failedList = append(failedList, j.domain+": 保存失败: "+dbErr.Error())
+				return
+			}
 			// 强策略：手动钉住的行整行跳过，WHOIS 结果一律不写（含 last_check）。
 			if d.WhoisManual {
-				h.db.Model(&d).Updates(map[string]any{
+				if dbErr := h.db.Model(&d).Updates(map[string]any{
 					"zone_id":     j.zoneID,
 					"last_check":  time.Now(),
 					"sync_status": "manual",
 					"sync_error":  "",
-				})
+				}).Error; dbErr != nil {
+					failed++
+					failedList = append(failedList, j.domain+": 保存失败: "+dbErr.Error())
+					return
+				}
 				success++
 				return
 			}
@@ -305,7 +333,11 @@ func (h *DomainHandler) enrichAll(ctx context.Context, uid any) (total, success,
 				upd["sync_status"] = "ok"
 			}
 			upd["sync_error"] = ""
-			h.db.Model(&d).Updates(upd)
+			if dbErr := h.db.Model(&d).Updates(upd).Error; dbErr != nil {
+				failed++
+				failedList = append(failedList, j.domain+": 保存失败: "+dbErr.Error())
+				return
+			}
 			success++
 		}(j)
 	}
@@ -432,6 +464,8 @@ func (h *DomainHandler) ScheduleSync(ctx context.Context) {
 
 // runSyncForAll 对所有用户执行一次 WHOIS 同步与临期提醒（单用户自用场景通常只有一个用户）。
 func (h *DomainHandler) runSyncForAll(ctx context.Context) {
+	h.syncMu.Lock()
+	defer h.syncMu.Unlock()
 	var users []model.User
 	h.db.Find(&users)
 	for _, u := range users {
@@ -532,7 +566,10 @@ func (h *DomainHandler) Create(c *gin.Context) {
 		ZoneID:       req.ZoneID,
 		Note:         req.Note,
 	}
-	h.db.Create(&d)
+	if err := h.db.Create(&d).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "save domain failed: " + err.Error()})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"code": 0, "message": "ok", "data": gin.H{"id": d.ID}})
 }
 
@@ -540,6 +577,10 @@ func (h *DomainHandler) Create(c *gin.Context) {
 func (h *DomainHandler) Delete(c *gin.Context) {
 	uid, _ := c.Get("uid")
 	res := h.db.Where("user_id = ? AND id = ?", uid, c.Param("id")).Delete(&model.Domain{})
+	if res.Error != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "delete domain failed: " + res.Error.Error()})
+		return
+	}
 	if res.RowsAffected == 0 {
 		c.JSON(http.StatusNotFound, gin.H{"code": 404, "message": "not found"})
 		return
@@ -571,15 +612,21 @@ func (h *DomainHandler) SetWhois(c *gin.Context) {
 	}
 	d.Domain = req.Domain
 	d.DnsAccountID = req.DnsAccountID
-	h.db.Where("user_id = ? AND domain = ? AND dns_account_id = ?", uid, req.Domain, req.DnsAccountID).
-		FirstOrCreate(&d)
-	h.db.Model(&d).Updates(map[string]any{
+	if err := h.db.Where("user_id = ? AND domain = ? AND dns_account_id = ?", uid, req.Domain, req.DnsAccountID).
+		FirstOrCreate(&d).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "save whois failed: " + err.Error()})
+		return
+	}
+	if err := h.db.Model(&d).Updates(map[string]any{
 		"registrar":    req.Registrar,
 		"expire_at":    req.ExpireAt,
 		"status":       req.Status,
 		"whois_manual": true,
 		"last_check":   time.Now(),
-	})
+	}).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "save whois failed: " + err.Error()})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"code": 0, "message": "ok"})
 }
 
@@ -594,6 +641,10 @@ func (h *DomainHandler) ClearWhois(c *gin.Context) {
 	res := h.db.Model(&model.Domain{}).
 		Where("user_id = ? AND domain = ? AND dns_account_id = ?", uid, req.Domain, req.DnsAccountID).
 		Update("whois_manual", false)
+	if res.Error != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "update whois failed: " + res.Error.Error()})
+		return
+	}
 	if res.RowsAffected == 0 {
 		c.JSON(http.StatusNotFound, gin.H{"code": 404, "message": "not found"})
 		return

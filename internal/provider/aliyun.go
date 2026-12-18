@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -119,7 +120,8 @@ type aliyunDomain struct {
 }
 
 type aliyunDescribeDomainsResp struct {
-	Domains struct {
+	TotalCount int `json:"TotalCount"`
+	Domains    struct {
 		Domain []aliyunDomain `json:"Domain"`
 	} `json:"Domains"`
 }
@@ -134,39 +136,61 @@ type aliyunRecord struct {
 }
 
 type aliyunDescribeRecordsResp struct {
+	TotalCount    int `json:"TotalCount"`
 	DomainRecords struct {
 		Record []aliyunRecord `json:"Record"`
 	} `json:"DomainRecords"`
 }
 
 func (a *aliyunProvider) ListZones(ctx context.Context) ([]Zone, error) {
-	raw, err := a.call(ctx, map[string]string{"Action": "DescribeDomains", "PageSize": "100"})
-	if err != nil {
-		return nil, err
-	}
-	var resp aliyunDescribeDomainsResp
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, err
-	}
-	out := make([]Zone, 0, len(resp.Domains.Domain))
-	for _, d := range resp.Domains.Domain {
-		out = append(out, Zone{ID: d.DomainName, Name: d.DomainName})
+	const pageSize = 100
+	out := make([]Zone, 0)
+	for page := 1; page <= 1000; page++ {
+		raw, err := a.call(ctx, map[string]string{
+			"Action":     "DescribeDomains",
+			"PageSize":   strconv.Itoa(pageSize),
+			"PageNumber": strconv.Itoa(page),
+		})
+		if err != nil {
+			return nil, err
+		}
+		var resp aliyunDescribeDomainsResp
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			return nil, err
+		}
+		for _, d := range resp.Domains.Domain {
+			out = append(out, Zone{ID: d.DomainName, Name: d.DomainName})
+		}
+		if len(resp.Domains.Domain) < pageSize || len(out) >= resp.TotalCount {
+			break
+		}
 	}
 	return out, nil
 }
 
 func (a *aliyunProvider) ListRecords(ctx context.Context, zoneID string) ([]Record, error) {
-	raw, err := a.call(ctx, map[string]string{"Action": "DescribeDomainRecords", "DomainName": zoneID, "PageSize": "100"})
-	if err != nil {
-		return nil, err
-	}
-	var resp aliyunDescribeRecordsResp
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, err
-	}
-	out := make([]Record, 0, len(resp.DomainRecords.Record))
-	for _, r := range resp.DomainRecords.Record {
-		out = append(out, Record{ID: r.RecordId, Name: r.RR, Type: r.Type, Content: r.Value, TTL: r.TTL, Priority: r.Priority})
+	const pageSize = 500
+	out := make([]Record, 0)
+	for page := 1; page <= 1000; page++ {
+		raw, err := a.call(ctx, map[string]string{
+			"Action":     "DescribeDomainRecords",
+			"DomainName": zoneID,
+			"PageSize":   strconv.Itoa(pageSize),
+			"PageNumber": strconv.Itoa(page),
+		})
+		if err != nil {
+			return nil, err
+		}
+		var resp aliyunDescribeRecordsResp
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			return nil, err
+		}
+		for _, r := range resp.DomainRecords.Record {
+			out = append(out, Record{ID: r.RecordId, Name: r.RR, Type: r.Type, Content: r.Value, TTL: r.TTL, Priority: r.Priority})
+		}
+		if len(resp.DomainRecords.Record) < pageSize || len(out) >= resp.TotalCount {
+			break
+		}
 	}
 	return out, nil
 }

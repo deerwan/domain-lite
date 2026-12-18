@@ -132,3 +132,19 @@ func TestAliyunListRecords(t *testing.T) {
 		t.Fatalf("got %+v", recs)
 	}
 }
+
+func TestSplitDomainMultiPartTLD(t *testing.T) {
+	cases := []struct{ domain, sld, tld string }{
+		{"example.com", "example", "com"},
+		{"example.co.uk", "example", "co.uk"},
+		{"example.com.cn", "example", "com.cn"},
+		{"example.com.au", "example", "com.au"},
+		{"example.io", "example", "io"},
+	}
+	for _, c := range cases {
+		sld, tld := splitDomain(c.domain)
+		if sld != c.sld || tld != c.tld {
+			t.Fatalf("splitDomain(%q) = (%q, %q), want (%q, %q)", c.domain, sld, tld, c.sld, c.tld)
+		}
+	}
+}

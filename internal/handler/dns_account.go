@@ -34,7 +34,10 @@ type dnsAccountReq struct {
 func (h *DnsAccountHandler) List(c *gin.Context) {
 	uid, _ := c.Get("uid")
 	var accounts []model.DnsAccount
-	h.db.Where("user_id = ?", uid).Find(&accounts)
+	if err := h.db.Where("user_id = ?", uid).Find(&accounts).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "读取账户列表失败"})
+		return
+	}
 	out := make([]gin.H, 0, len(accounts))
 	for _, a := range accounts {
 		accessKey := a.AccessKey
@@ -92,7 +95,10 @@ func (h *DnsAccountHandler) Create(c *gin.Context) {
 		SecretEnc:    secretEnc,
 		Ext:          strings.TrimSpace(req.Ext),
 	}
-	h.db.Create(&acc)
+	if err := h.db.Create(&acc).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "保存账户失败: " + err.Error()})
+		return
+	}
 	InvalidateZoneCache(uid)
 	c.JSON(http.StatusOK, gin.H{"code": 0, "message": "ok", "data": gin.H{"id": acc.ID}})
 }
@@ -101,6 +107,10 @@ func (h *DnsAccountHandler) Create(c *gin.Context) {
 func (h *DnsAccountHandler) Delete(c *gin.Context) {
 	uid, _ := c.Get("uid")
 	res := h.db.Where("user_id = ? AND id = ?", uid, c.Param("id")).Delete(&model.DnsAccount{})
+	if res.Error != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "删除账户失败: " + res.Error.Error()})
+		return
+	}
 	if res.RowsAffected == 0 {
 		c.JSON(http.StatusNotFound, gin.H{"code": 404, "message": "not found"})
 		return

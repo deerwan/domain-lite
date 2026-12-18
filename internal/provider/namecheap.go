@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/net/publicsuffix"
 )
 
 // namecheapProvider 实现 Namecheap API（xml.response）。
@@ -116,26 +118,48 @@ func (p *namecheapProvider) call(ctx context.Context, command string, extra map[
 	return body, nil
 }
 
-// splitDomain 把域名拆成 SLD/TLD（按最后一个点）。多段 TLD（如 co.uk）会近似处理。
+// splitDomain 把域名拆成 SLD/TLD，使用公共后缀表正确处理 co.uk、com.cn 等多段 TLD。
 func splitDomain(domain string) (sld, tld string) {
-	domain = strings.TrimSuffix(domain, ".")
-	i := strings.LastIndex(domain, ".")
-	if i < 0 {
+	domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(domain), "."))
+	if domain == "" {
+		return "", ""
+	}
+	suffix, _ := publicsuffix.PublicSuffix(domain)
+	if suffix == "" || suffix == domain {
+		i := strings.LastIndex(domain, ".")
+		if i < 0 {
+			return domain, ""
+		}
+		return domain[:i], domain[i+1:]
+	}
+	prefix := strings.TrimSuffix(domain, "."+suffix)
+	if prefix == domain {
 		return domain, ""
 	}
-	return domain[:i], domain[i+1:]
+	return prefix, suffix
 }
 
 func (p *namecheapProvider) ListZones(ctx context.Context) ([]Zone, error) {
-	body, err := p.call(ctx, "namecheap.domains.getList", nil)
-	if err != nil {
-		return nil, err
-	}
-	var ar ncApiResponse
-	xml.Unmarshal(body, &ar)
-	out := make([]Zone, 0, len(ar.Domains))
-	for _, d := range ar.Domains {
-		out = append(out, Zone{ID: d.Name, Name: d.Name})
+	const pageSize = 100
+	out := make([]Zone, 0)
+	for page := 1; page <= 1000; page++ {
+		body, err := p.call(ctx, "namecheap.domains.getList", map[string]string{
+			"PageSize": strconv.Itoa(pageSize),
+			"Page":     strconv.Itoa(page),
+		})
+		if err != nil {
+			return nil, err
+		}
+		var ar ncApiResponse
+		if err := xml.Unmarshal(body, &ar); err != nil {
+			return nil, fmt.Errorf("namecheap parse getList: %w", err)
+		}
+		for _, d := range ar.Domains {
+			out = append(out, Zone{ID: d.Name, Name: d.Name})
+		}
+		if len(ar.Domains) < pageSize {
+			break
+		}
 	}
 	return out, nil
 }

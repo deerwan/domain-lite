@@ -8,7 +8,7 @@ dev-frontend:
 
 build:
 	cd web && pnpm install --frozen-lockfile && pnpm build
-	cp -r web/dist internal/static/dist
+	cp -r web/dist/. internal/static/dist/
 	CGO_ENABLED=0 go build -ldflags="-s -w" -o domain-lite ./cmd/server
 
 docker:
